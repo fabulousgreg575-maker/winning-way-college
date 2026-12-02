@@ -31,6 +31,13 @@ const DEFAULT_SUBJECTS = [
   'Christian Religious Studies',
 ];
 const PAYMENT_METHODS = ['Cash', 'MoMo', 'Bank transfer'];
+const STUDENT_TYPES = ['pre-shs', 'shs1', 'shs2-3', 'remedial'];
+const STUDENT_TYPE_LABELS = {
+  'pre-shs': 'Pre-SHS',
+  'shs1': 'SHS 1',
+  'shs2-3': 'SHS 2 & 3',
+  remedial: 'Remedial',
+};
 const EXPENSE_CATEGORIES = ['Salaries', 'Utilities', 'Rent', 'Materials', 'Maintenance', 'Other'];
 const ATTENDANCE_STATUSES = ['present', 'absent', 'late'];
 
@@ -157,8 +164,33 @@ function studentRow(row) {
     admissionDate: row.admission_date,
     feePerMonth: Number(row.fee_per_month) || 0,
     status: row.status,
+    studentType: row.student_type || '',
     createdAt: row.created_at,
   };
+}
+
+// The student_type column comes from migration 0002. Until that migration
+// is run on the live D1 database, the column may not exist yet — so every
+// read/write that touches it checks first and degrades gracefully (type is
+// treated as "not set") instead of crashing the whole request.
+let studentTypeColCache = { checkedAt: 0, exists: false };
+async function hasStudentTypeColumn(env) {
+  const now = Date.now();
+  if (now - studentTypeColCache.checkedAt < 30000) return studentTypeColCache.exists;
+  let exists = false;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'students'",
+    ).first();
+    exists = !!(row && row.sql && String(row.sql).includes('student_type'));
+  } catch {
+    exists = false;
+  }
+  studentTypeColCache = { checkedAt: now, exists };
+  return exists;
+}
+function validStudentType(v) {
+  return STUDENT_TYPES.includes(String(v || '')) ? String(v) : '';
 }
 
 // ---------- auth ----------
@@ -225,6 +257,7 @@ async function handleListStudents(request, env) {
   const status = (url.searchParams.get('status') || '').trim();
   const payment = (url.searchParams.get('payment') || 'all').trim();
   const sort = (url.searchParams.get('sort') || 'name').trim();
+  const typeFilter = validStudentType((url.searchParams.get('type') || '').trim());
   const month = isMonth(url.searchParams.get('month')) ? url.searchParams.get('month') : monthNow();
   const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
   const perPage = Math.min(100, Math.max(1, Number(url.searchParams.get('per_page')) || 25));
@@ -256,6 +289,16 @@ async function handleListStudents(request, env) {
   if (payment !== 'all') {
     list = list.filter((s) => s.paymentStatus === payment);
   }
+  // Counts per student type, counted within the current filters (search /
+  // class / status / payment) so the toggle pills always show real numbers.
+  const typeCounts = { all: list.length, 'pre-shs': 0, 'shs1': 0, 'shs2-3': 0, remedial: 0, unset: 0 };
+  for (const s of list) {
+    if (STUDENT_TYPES.includes(s.studentType)) typeCounts[s.studentType]++;
+    else typeCounts.unset++;
+  }
+  if (typeFilter) {
+    list = list.filter((s) => s.studentType === typeFilter);
+  }
   if (sort === 'newest') {
     list.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   } else if (sort === 'balance') {
@@ -267,19 +310,19 @@ async function handleListStudents(request, env) {
   const totalPages = Math.max(1, Math.ceil(total / perPage));
   const safePage = Math.min(page, totalPages);
   const pageRows = list.slice((safePage - 1) * perPage, safePage * perPage);
-  return json({ students: pageRows, total, page: safePage, perPage, totalPages });
+  return json({ students: pageRows, total, page: safePage, perPage, totalPages, typeCounts });
 }
 async function handleSearchStudents(request, env) {
   const q = (new URL(request.url).searchParams.get('q') || '').trim();
   if (!q) return json([]);
   const like = `%${q}%`;
   const rows = await env.DB.prepare(
-    'SELECT id, name, phone, class FROM students WHERE name LIKE ? OR id LIKE ? OR phone LIKE ? ORDER BY name COLLATE NOCASE ASC LIMIT 8',
+    'SELECT * FROM students WHERE name LIKE ? OR id LIKE ? OR phone LIKE ? ORDER BY name COLLATE NOCASE ASC LIMIT 8',
   )
     .bind(like, like, like)
     .all();
   return json(
-    (rows.results || []).map((r) => ({ id: r.id, name: r.name, phone: r.phone || '', class: r.class })),
+    (rows.results || []).map((r) => ({ id: r.id, name: r.name, phone: r.phone || '', class: r.class, studentType: r.student_type || '' })),
   );
 }
 async function handleCreateStudent(request, env) {
@@ -291,6 +334,7 @@ async function handleCreateStudent(request, env) {
   const admissionDate = String(body.admissionDate || '').trim();
   const fee = Number(body.feePerMonth);
   const subjects = Array.isArray(body.subjects) ? body.subjects.filter((x) => typeof x === 'string') : [];
+  const studentType = validStudentType(body.studentType);
   if (!name) return err(400, 'Enter the student name.');
   if (!klass) return err(400, 'Choose a class.');
   if (!isDate(admissionDate)) return err(400, 'Enter a valid admission date.');
@@ -298,10 +342,13 @@ async function handleCreateStudent(request, env) {
   const meta = await env.DB.prepare("SELECT value FROM meta WHERE key = 'next_student_seq'").first();
   const seq = Number(meta?.value) || 1;
   const id = `WWC-${String(seq).padStart(3, '0')}`;
+  const hasTypeCol = await hasStudentTypeColumn(env);
   await env.DB.batch([
     env.DB.prepare(
-      'INSERT INTO students (id, name, phone, class, subjects, admission_date, fee_per_month, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    ).bind(id, name, phone, klass, JSON.stringify(subjects), admissionDate, fee, 'active'),
+      hasTypeCol
+        ? 'INSERT INTO students (id, name, phone, class, subjects, admission_date, fee_per_month, status, student_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        : 'INSERT INTO students (id, name, phone, class, subjects, admission_date, fee_per_month, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(id, name, phone, klass, JSON.stringify(subjects), admissionDate, fee, 'active', ...(hasTypeCol ? [studentType] : [])),
     env.DB.prepare("UPDATE meta SET value = ? WHERE key = 'next_student_seq'").bind(String(seq + 1)),
   ]);
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
@@ -417,14 +464,18 @@ async function handleUpdateStudent(request, env, id) {
     ? body.subjects.filter((x) => typeof x === 'string')
     : s.subjects;
   const status = body.status === 'inactive' ? 'inactive' : body.status === 'active' ? 'active' : s.status;
+  const studentType = body.studentType !== undefined ? validStudentType(body.studentType) : s.studentType;
   if (!name) return err(400, 'Enter the student name.');
   if (!klass) return err(400, 'Choose a class.');
   if (!isDate(admissionDate)) return err(400, 'Enter a valid admission date.');
   if (!Number.isFinite(fee) || fee < 0) return err(400, 'Enter a valid fee per month.');
+  const hasTypeCol = await hasStudentTypeColumn(env);
   await env.DB.prepare(
-    'UPDATE students SET name = ?, phone = ?, class = ?, subjects = ?, admission_date = ?, fee_per_month = ?, status = ? WHERE id = ?',
+    hasTypeCol
+      ? 'UPDATE students SET name = ?, phone = ?, class = ?, subjects = ?, admission_date = ?, fee_per_month = ?, status = ?, student_type = ? WHERE id = ?'
+      : 'UPDATE students SET name = ?, phone = ?, class = ?, subjects = ?, admission_date = ?, fee_per_month = ?, status = ? WHERE id = ?',
   )
-    .bind(name, phone, klass, JSON.stringify(subjects), admissionDate, fee, status, id)
+    .bind(name, phone, klass, JSON.stringify(subjects), admissionDate, fee, status, ...(hasTypeCol ? [studentType, id] : [id]))
     .run();
   const updated = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
   return json({ student: studentRow(updated) });
@@ -448,6 +499,24 @@ async function handleDashboard(request, env) {
   const counts = await env.DB.prepare(
     "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active, SUM(CASE WHEN status = 'inactive' THEN 1 ELSE 0 END) AS inactive FROM students",
   ).first();
+  // Students by type — only when migration 0002 has been applied; until
+  // then every student counts as "type not set yet".
+  const byType = { preShs: 0, shs1: 0, shs2_3: 0, remedial: 0, unset: 0 };
+  if (await hasStudentTypeColumn(env)) {
+    const typeRows = await env.DB.prepare(
+      'SELECT student_type, COUNT(*) AS n FROM students GROUP BY student_type',
+    ).all();
+    for (const r of typeRows.results || []) {
+      const t = r.student_type || '';
+      if (t === 'pre-shs') byType.preShs = Number(r.n);
+      else if (t === 'shs1') byType.shs1 = Number(r.n);
+      else if (t === 'shs2-3') byType.shs2_3 = Number(r.n);
+      else if (t === 'remedial') byType.remedial = Number(r.n);
+      else byType.unset += Number(r.n);
+    }
+  } else {
+    byType.unset = Number(counts?.total) || 0;
+  }
   const newRow = await env.DB.prepare(
     'SELECT COUNT(*) AS n FROM students WHERE substr(admission_date, 1, 7) = ?',
   )
@@ -535,6 +604,7 @@ async function handleDashboard(request, env) {
       active: Number(counts?.active) || 0,
       inactive: Number(counts?.inactive) || 0,
       newThisMonth: Number(newRow?.n) || 0,
+      byType,
     },
     finance: {
       collected,
@@ -827,7 +897,7 @@ async function handleDeleteResult(env, id) {
 async function handleAdmissions(env) {
   const school = await getSchool(env);
   const recent = await env.DB.prepare(
-    'SELECT id, name, phone, class, admission_date FROM students ORDER BY created_at DESC, id DESC LIMIT 10',
+    'SELECT * FROM students ORDER BY created_at DESC, id DESC LIMIT 10',
   ).all();
   const thisMonth = await env.DB.prepare(
     'SELECT COUNT(*) AS n FROM students WHERE substr(admission_date, 1, 7) = ?',
@@ -841,6 +911,7 @@ async function handleAdmissions(env) {
       name: s.name,
       phone: s.phone || '',
       class: s.class,
+      studentType: s.student_type || '',
       admissionDate: s.admission_date,
     })),
     thisMonth: Number(thisMonth?.n) || 0,

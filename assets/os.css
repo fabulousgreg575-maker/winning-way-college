@@ -344,6 +344,36 @@ h3{font-size:15px}
 .toolbar input:focus,.toolbar select:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.18);background:#fff}
 .toolbar .spacer{flex:1}
 
+/* ---------- Student type toggle ---------- */
+/* Segmented glass pills above the Students table. The active one fills blue. */
+.type-toggle{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.type-btn{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:9px 15px;border-radius:99px;
+  border:1px solid rgba(15,42,68,.14);
+  background:rgba(255,255,255,.72);
+  -webkit-backdrop-filter:blur(12px);
+  backdrop-filter:blur(12px);
+  font-size:13.5px;font-weight:700;color:var(--ink-soft);
+  box-shadow:var(--glass-shadow-sm);
+  transition:background .15s ease,color .15s ease,border-color .15s ease,box-shadow .15s ease;
+}
+.type-btn:hover{border-color:var(--blue);color:var(--ink);background:#fff}
+.type-btn .count{
+  min-width:22px;text-align:center;
+  padding:1px 7px;border-radius:99px;
+  background:rgba(15,42,68,.08);color:var(--ink-soft);
+  font-size:12px;font-weight:800;
+}
+.type-btn.active{
+  background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;border-color:transparent;
+  box-shadow:0 6px 16px rgba(37,99,235,.35), inset 0 1px 0 rgba(255,255,255,.28);
+}
+.type-btn.active .count{background:rgba(255,255,255,.22);color:#fff}
+.pill.type{background:var(--blue-soft);color:var(--blue-dark);border-color:#c7dbfb}
+/* Radio pills in the register/edit forms: the chosen one fills blue like the toggle. */
+.check:has(input:checked){border-color:var(--blue);background:var(--blue-soft);color:var(--blue-dark)}
+
 /* ---------- Tables ---------- */
 .table-wrap{overflow-x:auto;border-radius:6px}
 table{width:100%;border-collapse:collapse;font-size:14px}

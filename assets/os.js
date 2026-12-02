@@ -46,6 +46,32 @@ function debounce(fn, ms){
   };
 }
 
+/* ---------- Student types ---------- */
+/* The four groups Red named: Pre-SHS, SHS 1, SHS 2 & 3 (one group), Remedial. */
+var STUDENT_TYPES = [
+  {value:'pre-shs', label:'Pre-SHS'},
+  {value:'shs1', label:'SHS 1'},
+  {value:'shs2-3', label:'SHS 2 & 3'},
+  {value:'remedial', label:'Remedial'}
+];
+function typeLabel(v){
+  for (var i = 0; i < STUDENT_TYPES.length; i++){
+    if (STUDENT_TYPES[i].value === v) return STUDENT_TYPES[i].label;
+  }
+  return '—';
+}
+function typePill(v){
+  return v ? '<span class="pill type">' + esc(typeLabel(v)) + '</span>' : '—';
+}
+function typeFieldHtml(selected){
+  return '<div class="field"><label>Student type <span class="req">*</span></label>' +
+    '<div class="checks">' + STUDENT_TYPES.map(function(t){
+      return '<label class="check"><input type="radio" name="studentType" value="' + t.value + '"' +
+        (selected === t.value ? ' checked' : '') + '> ' + t.label + '</label>';
+    }).join('') + '</div>' +
+    '<p class="help">Pick the group this student belongs to.</p></div>';
+}
+
 /* ---------- API ---------- */
 function api(path, opts){
   opts = opts || {};
@@ -123,7 +149,7 @@ var state = {
   view: 'dashboard',
   catalog: null,
   dashMonth: monthStr(),
-  stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, rows:[], total:0, totalPages:1},
+  stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, type:'', typeCounts:null, rows:[], total:0, totalPages:1},
   profileId: null,
   profileYear: new Date().getFullYear(),
   expMonth: monthStr(),
@@ -191,7 +217,7 @@ var doTopSearch = debounce(function(){
       searchDrop.innerHTML = results.map(function(s){
         return '<button class="search-item" data-id="' + esc(s.id) + '">' +
           '<span class="s-name">' + esc(s.name) + '</span><br>' +
-          '<span class="s-meta">' + esc(s.id) + (s.class ? ' &middot; ' + esc(s.class) : '') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + '</span>' +
+          '<span class="s-meta">' + esc(s.id) + (s.studentType ? ' &middot; ' + esc(typeLabel(s.studentType)) : '') + (s.class ? ' &middot; ' + esc(s.class) : '') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + '</span>' +
           '</button>';
       }).join('');
     }
@@ -271,6 +297,31 @@ function loadDashboard(){
     html += '<div class="card stat"><div class="label">Attendance this month</div>' +
       '<div class="value">' + (attPct === null ? '—' : attPct + '%') + '</div>' +
       '<div class="sub">' + (att.present || 0) + ' present &middot; ' + (att.absent || 0) + ' absent &middot; ' + (att.late || 0) + ' late</div></div>';
+    html += '</div>';
+
+    // Students by type
+    var bt = st.byType || {preShs:0, shs1:0, shs2_3:0, remedial:0, unset:0};
+    var btTotal = (bt.preShs || 0) + (bt.shs1 || 0) + (bt.shs2_3 || 0) + (bt.remedial || 0) + (bt.unset || 0);
+    html += '<div class="card"><h2>Students by type</h2><p class="hint">How many students are in each group.</p>';
+    if (!btTotal){
+      html += '<p class="empty">No students registered yet.</p>';
+    } else {
+      var btRows = [
+        ['Pre-SHS', bt.preShs || 0],
+        ['SHS 1', bt.shs1 || 0],
+        ['SHS 2 & 3', bt.shs2_3 || 0],
+        ['Remedial', bt.remedial || 0]
+      ];
+      if (bt.unset) btRows.push(['Type not set yet', bt.unset]);
+      var btMax = 1;
+      btRows.forEach(function(r){ if (r[1] > btMax) btMax = r[1]; });
+      btRows.forEach(function(r){
+        var v = Math.round((r[1] / btMax) * 100);
+        html += '<div class="bar-row"><span class="b-name">' + esc(r[0]) + '</span>' +
+          '<span class="b-track"><span style="width:' + v + '%"></span></span>' +
+          '<span class="b-val">' + r[1] + '</span></div>';
+      });
+    }
     html += '</div>';
 
     html += '<div class="grid two">';
@@ -380,6 +431,29 @@ $('#stuMonth').addEventListener('change', function(){ state.stu.month = this.val
 $('#registerBtn').addEventListener('click', openRegisterModal);
 $('#exportCsvBtn').addEventListener('click', exportCsv);
 
+/* ---------- Student type toggle ---------- */
+function renderTypeToggle(){
+  var wrap = $('#stuTypeToggle');
+  if (!wrap) return;
+  var c = state.stu.typeCounts || {all:0, 'pre-shs':0, 'shs1':0, 'shs2-3':0, remedial:0, unset:0};
+  var items = [{value:'', label:'All students', count:c.all || 0}];
+  STUDENT_TYPES.forEach(function(t){
+    items.push({value:t.value, label:t.label, count:c[t.value] || 0});
+  });
+  wrap.innerHTML = items.map(function(it){
+    var active = state.stu.type === it.value;
+    return '<button type="button" class="type-btn' + (active ? ' active' : '') + '" data-type="' + esc(it.value) + '">' +
+      esc(it.label) + ' <span class="count">' + (it.count || 0) + '</span></button>';
+  }).join('');
+  wrap.querySelectorAll('.type-btn').forEach(function(b){
+    b.addEventListener('click', function(){
+      state.stu.type = b.getAttribute('data-type');
+      state.stu.page = 1;
+      loadStudents();
+    });
+  });
+}
+
 function loadStudents(){
   var box = $('#stuContent'), errBox = $('#stuError');
   errBox.innerHTML = '';
@@ -389,6 +463,7 @@ function loadStudents(){
     '&class=' + encodeURIComponent(s.cls) +
     '&status=' + encodeURIComponent(s.status) +
     '&payment=' + encodeURIComponent(s.payment) +
+    '&type=' + encodeURIComponent(s.type) +
     '&sort=' + encodeURIComponent(s.sort) +
     '&page=' + s.page + '&per_page=25&month=' + encodeURIComponent(s.month);
   api(q).then(function(d){
@@ -396,16 +471,18 @@ function loadStudents(){
     s.total = d.total || 0;
     s.page = d.page || 1;
     s.totalPages = d.totalPages || 1;
+    s.typeCounts = d.typeCounts || null;
+    renderTypeToggle();
     if (!s.rows.length){
       box.innerHTML = '<p class="empty">' +
-        (s.search || s.cls || s.status || s.payment !== 'all'
+        (s.search || s.cls || s.status || s.payment !== 'all' || s.type
           ? 'No students match these filters.'
           : 'No students registered yet. Tap "Register student" to add the first one.') +
         '</p>';
       return;
     }
     var html = '<div class="table-wrap"><table><thead><tr>' +
-      '<th>ID</th><th>Name</th><th>Phone</th><th>Class</th><th>Subjects</th>' +
+      '<th>ID</th><th>Name</th><th>Phone</th><th>Class</th><th>Type</th><th>Subjects</th>' +
       '<th>Admission date</th><th>Payment</th><th class="num">Balance</th><th>Status</th>' +
       '</tr></thead><tbody>';
     s.rows.forEach(function(st){
@@ -414,6 +491,7 @@ function loadStudents(){
         '<td><strong>' + esc(st.name) + '</strong></td>' +
         '<td>' + esc(st.phone || '—') + '</td>' +
         '<td>' + esc(st.class || '—') + '</td>' +
+        '<td>' + typePill(st.studentType) + '</td>' +
         '<td>' + esc((st.subjects || []).join(', ') || '—') + '</td>' +
         '<td>' + esc(prettyDate(st.admissionDate)) + '</td>' +
         '<td>' + pillFor(st.paymentStatus) + '</td>' +
@@ -445,7 +523,7 @@ function loadStudents(){
 function exportCsv(){
   var rows = state.stu.rows;
   if (!rows.length){ toast('Nothing to export yet.', true); return; }
-  var head = ['ID','Name','Phone','Class','Subjects','Admission date','Payment status','Balance (GH\u20B5)','Status'];
+  var head = ['ID','Name','Phone','Class','Student type','Subjects','Admission date','Payment status','Balance (GH\u20B5)','Status'];
   function cell(v){
     v = v === null || v === undefined ? '' : String(v);
     return '"' + v.replace(/"/g, '""') + '"';
@@ -454,7 +532,7 @@ function exportCsv(){
   rows.forEach(function(st){
     lines.push([
       st.id, st.name, st.phone || '', st.class || '',
-      (st.subjects || []).join('; '), st.admissionDate || '',
+      st.studentType ? typeLabel(st.studentType) : '', (st.subjects || []).join('; '), st.admissionDate || '',
       st.paymentStatus || '', Number(st.balance) || 0, st.status || ''
     ].map(cell).join(','));
   });
@@ -487,6 +565,7 @@ function openRegisterModal(){
         '<div class="field"><label for="rgPhone">Phone</label><input type="tel" id="rgPhone" placeholder="e.g. 024 000 0000"></div>' +
         '<div class="field"><label for="rgClass">Class</label><select id="rgClass">' + classOpts + '</select></div>' +
       '</div>' +
+      typeFieldHtml(state.stu.type) +
       '<div class="field"><label>Subjects</label><div class="checks">' + subjChecks + '</div></div>' +
       '<div class="form-row">' +
         '<div class="field"><label for="rgDate">Admission date</label><input type="date" id="rgDate" value="' + todayStr() + '"></div>' +
@@ -497,11 +576,14 @@ function openRegisterModal(){
         {label:'Register', onClick:function(){
           var name = $('#rgName').value.trim();
           if (!name){ modalError('Please type the student\'s name.'); $('#rgName').focus(); return; }
+          var typeChecked = $$('#modalBody input[name="studentType"]:checked')[0];
+          if (!typeChecked){ modalError('Choose the student type.'); return; }
           var subjectsSel = $$('#modalBody input[name="subjects"]:checked').map(function(c){ return c.value; });
           var body = {
             name: name,
             phone: $('#rgPhone').value.trim(),
             class: $('#rgClass').value,
+            studentType: typeChecked.value,
             subjects: subjectsSel,
             admissionDate: $('#rgDate').value || todayStr(),
             feePerMonth: Number($('#rgFee').value) || 0
@@ -546,7 +628,7 @@ function loadProfile(){
     html += '<div class="card"><div class="profile-head">' +
       '<div class="avatar">' + esc(initials) + '</div>' +
       '<div><div class="p-name">' + esc(st.name) + '</div>' +
-      '<div class="p-meta">' + esc(st.id) + (st.class ? ' &middot; ' + esc(st.class) : '') + (st.phone ? ' &middot; ' + esc(st.phone) : '') + '</div>' +
+      '<div class="p-meta">' + esc(st.id) + (st.studentType ? ' &middot; ' + esc(typeLabel(st.studentType)) : '') + (st.class ? ' &middot; ' + esc(st.class) : '') + (st.phone ? ' &middot; ' + esc(st.phone) : '') + '</div>' +
       '<div style="margin-top:6px">' + ((st.status || '').toLowerCase() === 'inactive'
         ? '<span class="pill inactive">Inactive</span>' : '<span class="pill active">Active</span>') +
       ' ' + pillFor(st.paymentStatus) + '</div></div>' +
@@ -555,6 +637,7 @@ function loadProfile(){
       '<button class="btn danger" id="pfDelete">Delete</button>' +
       '</div></div>' +
       '<div class="kv">' +
+      '<div><div class="k">Student type</div><div class="v">' + esc(typeLabel(st.studentType)) + '</div></div>' +
       '<div><div class="k">Admission date</div><div class="v">' + esc(prettyDate(st.admissionDate)) + '</div></div>' +
       '<div><div class="k">Fee per month</div><div class="v">' + money(st.feePerMonth) + '</div></div>' +
       '<div><div class="k">Subjects</div><div class="v">' + esc((st.subjects || []).join(', ') || '—') + '</div></div>' +
@@ -691,6 +774,7 @@ function openEditModal(st){
         '<div class="field"><label for="edPhone">Phone</label><input type="tel" id="edPhone" value="' + esc(st.phone || '') + '"></div>' +
         '<div class="field"><label for="edClass">Class</label><select id="edClass">' + classOpts + '</select></div>' +
       '</div>' +
+      typeFieldHtml(st.studentType || '') +
       '<div class="field"><label>Subjects</label><div class="checks">' + subjChecks + '</div></div>' +
       '<div class="form-row">' +
         '<div class="field"><label for="edDate">Admission date</label><input type="date" id="edDate" value="' + esc(st.admissionDate || '') + '"></div>' +
@@ -705,10 +789,12 @@ function openEditModal(st){
         {label:'Save changes', onClick:function(){
           var name = $('#edName').value.trim();
           if (!name){ modalError('Please type the student\'s name.'); return; }
+          var typeChecked = $$('#modalBody input[name="studentType"]:checked')[0];
           var body = {
             name: name,
             phone: $('#edPhone').value.trim(),
             class: $('#edClass').value,
+            studentType: typeChecked ? typeChecked.value : (st.studentType || ''),
             subjects: $$('#modalBody input[name="subjects"]:checked').map(function(c){ return c.value; }),
             admissionDate: $('#edDate').value,
             feePerMonth: Number($('#edFee').value) || 0,
@@ -828,7 +914,8 @@ function loadAdmissions(){
     html += '<div class="card wa-card"><h2>New admissions come through WhatsApp</h2>' +
       '<p>Parents message the school on WhatsApp to ask about classes. Answer them there, take the student\'s details, then register the student from the Students page.</p>' +
       '<div class="wa-num">WhatsApp: 0205226074</div>' +
-      '<a class="wa-btn" href="https://wa.me/233205226074" target="_blank" rel="noopener">Open WhatsApp &#8599;</a></div>';
+      '<a class="wa-btn" href="https://wa.me/233205226074" target="_blank" rel="noopener">Open WhatsApp &#8599;</a> ' +
+      '<button class="wa-btn" id="admRegister">+ Register student</button></div>';
 
     html += '<div class="grid stats">' +
       stat('Admissions this month', d.thisMonth ?? 0, '') +
@@ -839,7 +926,7 @@ function loadAdmissions(){
       '<ol style="margin:8px 0 0 20px;line-height:1.9;font-size:14.5px">' +
       '<li>Open WhatsApp and read the parent\'s message.</li>' +
       '<li>Ask for the student\'s full name, phone number, class and subjects.</li>' +
-      '<li>Go to <strong>Students</strong> and tap <strong>Register student</strong>.</li>' +
+      '<li>Go to <strong>Students</strong> and tap <strong>Register student</strong>, then pick the student type (Pre-SHS, SHS 1, SHS 2 &amp; 3 or Remedial).</li>' +
       '<li>Type the details and save. The student gets an ID like WWC-001.</li>' +
       '</ol></div>';
 
@@ -849,13 +936,15 @@ function loadAdmissions(){
     } else {
       html += '<ul class="list">' + recent.map(function(r){
         return '<li><span class="dot reg"></span><span class="grow"><strong>' + esc(r.name) + '</strong><br>' +
-          '<span class="meta">' + esc(r.id) + (r.class ? ' &middot; ' + esc(r.class) : '') + (r.phone ? ' &middot; ' + esc(r.phone) : '') + '</span></span>' +
+          '<span class="meta">' + esc(r.id) + (r.studentType ? ' &middot; ' + esc(typeLabel(r.studentType)) : '') + (r.class ? ' &middot; ' + esc(r.class) : '') + (r.phone ? ' &middot; ' + esc(r.phone) : '') + '</span></span>' +
           '<span class="meta">' + esc(prettyDate(r.admissionDate)) + '</span>' +
           '<button class="link-btn" data-open-student="' + esc(r.id) + '">Open</button></li>';
       }).join('') + '</ul>';
     }
     html += '</div>';
     box.innerHTML = html;
+    var admReg = $('#admRegister');
+    if (admReg) admReg.addEventListener('click', openRegisterModal);
     box.querySelectorAll('[data-open-student]').forEach(function(b){
       b.addEventListener('click', function(){ openProfile(b.getAttribute('data-open-student')); });
     });
