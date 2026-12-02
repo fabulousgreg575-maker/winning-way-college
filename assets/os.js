@@ -135,7 +135,22 @@ modalBackdrop.addEventListener('click', function(e){
   if (e.target === modalBackdrop) closeModal();
 });
 document.addEventListener('keydown', function(e){
-  if (e.key === 'Escape') closeModal();
+  if (e.key === 'Escape'){
+    closeModal();
+    var sd = $('#searchDrop');
+    if (sd) sd.classList.remove('open');
+  }
+});
+/* Enter inside a form field saves the form — no need to hunt for the button. */
+modalBackdrop.addEventListener('keydown', function(e){
+  if (e.key !== 'Enter') return;
+  var t = e.target;
+  if (!t || t.tagName !== 'INPUT') return;
+  var type = (t.getAttribute('type') || 'text').toLowerCase();
+  if (['text','tel','number','date','month'].indexOf(type) === -1) return;
+  var primary = null;
+  $$('#modalActions .btn').forEach(function(b){ if (!b.classList.contains('secondary')) primary = b; });
+  if (primary && !primary.disabled){ e.preventDefault(); primary.click(); }
 });
 function confirmModal(title, text, okLabel, onOk){
   openModal(title, '', '<p style="font-size:14.5px;line-height:1.55">' + esc(text) + '</p>', [
@@ -225,6 +240,16 @@ var doTopSearch = debounce(function(){
   }).catch(function(){ searchDrop.classList.remove('open'); });
 }, 250);
 topSearch.addEventListener('input', doTopSearch);
+var topSearchClear = $('#topSearchClear');
+function syncTopSearchClear(){ if (topSearchClear) topSearchClear.hidden = !topSearch.value; }
+topSearch.addEventListener('input', syncTopSearchClear);
+if (topSearchClear) topSearchClear.addEventListener('click', function(){
+  topSearch.value = '';
+  searchDrop.classList.remove('open');
+  searchDrop.innerHTML = '';
+  syncTopSearchClear();
+  topSearch.focus();
+});
 topSearch.addEventListener('focus', function(){ if (topSearch.value.trim().length >= 2) doTopSearch(); });
 searchDrop.addEventListener('click', function(e){
   var btn = e.target.closest('.search-item');
@@ -243,6 +268,9 @@ function loadCatalog(){
   return api('/catalog').then(function(c){
     state.catalog = c;
     var sel = $('#stuClass');
+    // Clear the old class options first (keep "All classes") so a second
+    // load — e.g. after Start fresh — never lists a class twice.
+    sel.querySelectorAll('option:not([value=""])').forEach(function(o){ o.remove(); });
     (c.classes || []).forEach(function(cl){
       var o = document.createElement('option');
       o.value = cl; o.textContent = cl;
@@ -260,6 +288,12 @@ $('#dashMonth').value = state.dashMonth;
 $('#dashMonth').addEventListener('change', function(){
   state.dashMonth = this.value || monthStr();
   loadDashboard();
+});
+$('#dashResetView').addEventListener('click', function(){
+  state.dashMonth = monthStr();
+  $('#dashMonth').value = state.dashMonth;
+  loadDashboard();
+  toast('Dashboard reset to ' + monthName(state.dashMonth) + '.');
 });
 
 function pillFor(status){
@@ -286,10 +320,66 @@ function markAsPaid(studentId, month, onDone){
   });
 }
 
+/* ---------- Start fresh: wipe all SchoolOS data ---------- */
+/* Two gates: the teacher must type RESET, and the server must see the same
+   word in the body. Nothing is deleted until both agree. */
+function openFullResetModal(){
+  openModal('Start fresh?',
+    'This deletes EVERYTHING in SchoolOS — all students, payments, attendance, results and expenses. Student IDs start again at WWC-001. This cannot be undone.',
+    '<div class="field"><label for="resetConfirm">Type RESET to confirm</label>' +
+      '<input type="text" id="resetConfirm" placeholder="RESET" autocomplete="off">' +
+      '<p class="help">Nothing is deleted until you type RESET and tap the button.</p></div>',
+    [
+      {label:'Cancel', kind:'secondary', onClick:closeModal},
+      {label:'Delete everything', kind:'danger', onClick:function(){
+        var input = $('#resetConfirm');
+        if (!input || input.value !== 'RESET'){ modalError('Type RESET exactly as shown to confirm.'); return; }
+        var btns = $$('#modalActions .btn');
+        var confirmBtn = btns[btns.length - 1];
+        if (confirmBtn){ confirmBtn.disabled = true; confirmBtn.textContent = 'Deleting…'; }
+        api('/reset-all', {method:'POST', body:{confirm:'RESET'}}).then(function(d){
+          closeModal();
+          var n = (d.deleted && d.deleted.students) || 0;
+          toast(n ? 'All SchoolOS data cleared — ' + n + ' student' + (n === 1 ? '' : 's') + ' and their records deleted. Starting fresh.' : 'All SchoolOS data cleared. Starting fresh.');
+          var keepView = state.stu.view;
+          state.stu = {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, type:'', typeCounts:null, rows:[], total:0, totalPages:1, view:keepView};
+          $('#stuSearch').value = '';
+          $('#stuClass').value = '';
+          $('#stuStatus').value = '';
+          $('#stuPayment').value = 'all';
+          $('#stuSort').value = 'name';
+          $('#stuMonth').value = monthStr();
+          syncStuSearchClear();
+          updateStuClearBtn();
+          state.catalog = null;
+          loadCatalog();
+          state.dashMonth = monthStr();
+          $('#dashMonth').value = state.dashMonth;
+          loadDashboard();
+        }).catch(function(err){
+          modalError(err.message || 'Could not clear the data — check your connection and try again.');
+          if (confirmBtn){ confirmBtn.disabled = false; confirmBtn.textContent = 'Delete everything'; }
+        });
+      }}
+    ]);
+  setTimeout(function(){
+    var input = $('#resetConfirm');
+    var btns = $$('#modalActions .btn');
+    var confirmBtn = btns[btns.length - 1];
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (input){
+      input.focus();
+      input.addEventListener('input', function(){
+        if (confirmBtn) confirmBtn.disabled = (input.value !== 'RESET');
+      });
+    }
+  }, 50);
+}
+
 function loadDashboard(){
   var box = $('#dashContent'), errBox = $('#dashError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading dashboard…</p>';
   api('/dashboard?month=' + encodeURIComponent(state.dashMonth)).then(function(d){
     var fin = d.finance || {}, st = d.students || {}, att = d.attendance || {};
     var academics = d.academics || [], activity = d.recentActivity || [],
@@ -409,6 +499,12 @@ function loadDashboard(){
       '<button class="btn secondary" id="qaExpenses">See expenses</button>' +
       '</div></div>';
 
+    // Start fresh — kept quiet and out of the way at the bottom, on purpose:
+    // wiping everything is a rare, big job, not a daily one.
+    html += '<div class="card danger-zone"><h2>Start fresh</h2>' +
+      '<p class="hint">Delete everything in SchoolOS — all students, payments, attendance, results and expenses — and start again with an empty system. The school settings stay as they are.</p>' +
+      '<button class="btn danger small" id="qaFullReset">Clear all SchoolOS data…</button></div>';
+
     box.innerHTML = html;
     $('#dashHeading').textContent = 'Overview — ' + monthName(state.dashMonth);
 
@@ -417,6 +513,7 @@ function loadDashboard(){
     var qe = $('#qaExpense'); if (qe) qe.addEventListener('click', openExpenseModal);
     var qa = $('#qaAttendance'); if (qa) qa.addEventListener('click', function(){ showView('attendance'); });
     var qx = $('#qaExpenses'); if (qx) qx.addEventListener('click', function(){ showView('expenses'); });
+    var qf = $('#qaFullReset'); if (qf) qf.addEventListener('click', openFullResetModal);
 
     box.querySelectorAll('[data-goto]').forEach(function(b){
       b.addEventListener('click', function(){ showView(b.getAttribute('data-goto')); });
@@ -432,7 +529,7 @@ function loadDashboard(){
     });
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load the dashboard. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load the dashboard — check your connection and try again.</div>';
     box.innerHTML = '';
   });
 }
@@ -447,6 +544,16 @@ function stat(label, value, sub, isMoney){
 $('#stuMonth').value = state.stu.month;
 var stuSearchDebounced = debounce(function(){ state.stu.search = $('#stuSearch').value.trim(); state.stu.page = 1; loadStudents(); }, 300);
 $('#stuSearch').addEventListener('input', stuSearchDebounced);
+var stuSearchClear = $('#stuSearchClear');
+function syncStuSearchClear(){ if (stuSearchClear) stuSearchClear.hidden = !$('#stuSearch').value; }
+$('#stuSearch').addEventListener('input', syncStuSearchClear);
+if (stuSearchClear) stuSearchClear.addEventListener('click', function(){
+  $('#stuSearch').value = '';
+  state.stu.search = ''; state.stu.page = 1;
+  syncStuSearchClear();
+  $('#stuSearch').focus();
+  loadStudents();
+});
 $('#stuClass').addEventListener('change', function(){ state.stu.cls = this.value; state.stu.page = 1; loadStudents(); });
 $('#stuStatus').addEventListener('change', function(){ state.stu.status = this.value; state.stu.page = 1; loadStudents(); });
 $('#stuPayment').addEventListener('change', function(){ state.stu.payment = this.value; state.stu.page = 1; loadStudents(); });
@@ -461,6 +568,33 @@ $$('#stuViewSwitch .view-btn').forEach(function(b){
     loadStudents();
   });
 });
+
+/* ---------- Students: clear filters ---------- */
+/* One tap puts the list back to how it started: no search, All types,
+   all classes/statuses/payments, sorted by name, this month, page 1. */
+function stuFiltersActive(){
+  var s = state.stu;
+  return !!(s.search || s.cls || s.status || s.payment !== 'all' || s.type || s.sort !== 'name' || s.month !== monthStr() || s.page !== 1);
+}
+function updateStuClearBtn(){
+  var b = $('#stuClearFilters');
+  if (b) b.hidden = !stuFiltersActive();
+}
+function clearStudentFilters(){
+  var s = state.stu;
+  s.search = ''; s.cls = ''; s.status = ''; s.payment = 'all';
+  s.sort = 'name'; s.month = monthStr(); s.page = 1; s.type = '';
+  $('#stuSearch').value = '';
+  $('#stuClass').value = '';
+  $('#stuStatus').value = '';
+  $('#stuPayment').value = 'all';
+  $('#stuSort').value = 'name';
+  $('#stuMonth').value = s.month;
+  syncStuSearchClear();
+  loadStudents();
+  toast('Filters cleared.');
+}
+$('#stuClearFilters').addEventListener('click', clearStudentFilters);
 
 /* ---------- Student type toggle ---------- */
 function renderTypeToggle(){
@@ -562,7 +696,7 @@ function renderStudentTable(){
 function loadStudents(){
   var box = $('#stuContent'), errBox = $('#stuError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading students…</p>';
   var s = state.stu;
   var q = '/students?search=' + encodeURIComponent(s.search) +
     '&class=' + encodeURIComponent(s.cls) +
@@ -579,11 +713,17 @@ function loadStudents(){
     s.typeCounts = d.typeCounts || null;
     renderTypeToggle();
     if (!s.rows.length){
+      var hasFilters = !!(s.search || s.cls || s.status || s.payment !== 'all' || s.type);
       box.innerHTML = '<div class="card"><p class="empty">' +
-        (s.search || s.cls || s.status || s.payment !== 'all' || s.type
-          ? 'No students match these filters.'
+        (hasFilters
+          ? 'No students match these filters. Try different filters, or clear them to see everyone.'
           : 'No students registered yet. Tap "Register student" to add the first one.') +
-        '</p></div>';
+        '</p>' +
+        (hasFilters ? '<div style="text-align:center;padding-bottom:18px"><button class="btn secondary small" id="stuClearEmpty">Clear filters</button></div>' : '') +
+        '</div>';
+      var ce = $('#stuClearEmpty');
+      if (ce) ce.addEventListener('click', clearStudentFilters);
+      updateStuClearBtn();
       return;
     }
     box.innerHTML = (s.view === 'table') ? renderStudentTable() : renderStudentCards();
@@ -612,10 +752,12 @@ function loadStudents(){
     var prev = $('#prevPage'), next = $('#nextPage');
     if (prev) prev.addEventListener('click', function(){ if (s.page > 1){ s.page--; loadStudents(); } });
     if (next) next.addEventListener('click', function(){ if (s.page < s.totalPages){ s.page++; loadStudents(); } });
+    updateStuClearBtn();
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load students. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load students — check your connection and try again.</div>';
     box.innerHTML = '';
+    updateStuClearBtn();
   });
 }
 
@@ -714,7 +856,7 @@ function openProfile(id){
 function loadProfile(){
   var box = $('#profileContent'), errBox = $('#profileError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading student…</p>';
   api('/students/' + encodeURIComponent(state.profileId) + '?year=' + state.profileYear + '&month=' + encodeURIComponent(monthStr())).then(function(d){
     var st = d.student;
     if (!st){ box.innerHTML = '<p class="empty">Student not found.</p>'; return; }
@@ -861,7 +1003,7 @@ function loadProfile(){
     });
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load this student. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load this student — check your connection and try again.</div>';
     box.innerHTML = '';
   });
 }
@@ -916,6 +1058,7 @@ function openEditModal(st){
           }).catch(function(err){ modalError(err.message || 'Could not save.'); });
         }}
       ]);
+    setTimeout(function(){ var f = $('#edName'); if (f) f.focus(); }, 50);
   });
 }
 
@@ -1075,6 +1218,7 @@ function openResultModal(st){
           }).catch(function(err){ modalError(err.message || 'Could not save the result.'); });
         }}
       ]);
+    setTimeout(function(){ var f = $('#rsScore'); if (f) f.focus(); }, 50);
   });
 }
 
@@ -1082,7 +1226,7 @@ function openResultModal(st){
 function loadAdmissions(){
   var box = $('#admContent'), errBox = $('#admError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading admissions…</p>';
   api('/admissions').then(function(d){
     var recent = d.recent || [];
     var html = '';
@@ -1125,7 +1269,7 @@ function loadAdmissions(){
     });
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load admissions. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load admissions — check your connection and try again.</div>';
     box.innerHTML = '';
   });
 }
@@ -1140,7 +1284,7 @@ $('#expMonth').addEventListener('change', function(){
 function loadExpenses(){
   var box = $('#expContent'), errBox = $('#expError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading expenses…</p>';
   api('/expenses?month=' + encodeURIComponent(state.expMonth)).then(function(d){
     var rows = d.expenses || [];
     var html = '';
@@ -1174,7 +1318,7 @@ function loadExpenses(){
     });
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load expenses. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load expenses — check your connection and try again.</div>';
     box.innerHTML = '';
   });
 }
@@ -1221,7 +1365,7 @@ $('#attDate').addEventListener('change', function(){
 function loadAttendance(){
   var box = $('#attContent'), errBox = $('#attError');
   errBox.innerHTML = '';
-  box.innerHTML = '<p class="loading">Loading…</p>';
+  box.innerHTML = '<p class="loading">Loading attendance…</p>';
   api('/attendance?date=' + encodeURIComponent(state.attDate)).then(function(d){
     var rows = d.rows || [];
     state.attMarks = {};
@@ -1230,7 +1374,7 @@ function loadAttendance(){
     renderAttendance(rows);
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
-    errBox.innerHTML = '<div class="page-error">Could not load attendance. Please try again.</div>';
+    errBox.innerHTML = '<div class="page-error">Could not load attendance — check your connection and try again.</div>';
     box.innerHTML = '';
   });
 }

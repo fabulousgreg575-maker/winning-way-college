@@ -45,6 +45,7 @@
       <div class="top-search">
         <span class="mag">&#128269;</span>
         <input type="search" id="topSearch" placeholder="Search students by name…" autocomplete="off" aria-label="Search students">
+        <button type="button" class="clear-x" id="topSearchClear" aria-label="Clear search" title="Clear search" hidden>&times;</button>
         <div class="search-drop" id="searchDrop"></div>
       </div>
       <div class="top-date" id="todayDate"></div>
@@ -62,6 +63,7 @@
           <div class="view-actions">
             <label for="dashMonth" style="font-size:13px;font-weight:600;align-self:center">Month</label>
             <input type="month" id="dashMonth" class="date-input">
+            <button class="btn secondary small" id="dashResetView" title="Back to this month">Reset view</button>
           </div>
         </div>
         <div id="dashError"></div>
@@ -86,7 +88,10 @@
         </div>
         <div class="type-toggle" id="stuTypeToggle" role="group" aria-label="Filter by student type"></div>
         <div class="toolbar">
-          <input type="search" id="stuSearch" placeholder="Search by name or phone…" aria-label="Search students">
+          <div class="search-wrap">
+            <input type="search" id="stuSearch" placeholder="Search by name or phone…" aria-label="Search students">
+            <button type="button" class="clear-x" id="stuSearchClear" aria-label="Clear search" title="Clear search" hidden>&times;</button>
+          </div>
           <select id="stuClass" aria-label="Filter by class"><option value="">All classes</option></select>
           <select id="stuStatus" aria-label="Filter by status">
             <option value="">All statuses</option>
@@ -105,6 +110,7 @@
             <option value="balance">Sort: Balance</option>
           </select>
           <input type="month" id="stuMonth" aria-label="Payment month">
+          <button class="btn secondary small" id="stuClearFilters" hidden>Clear filters</button>
         </div>
         <div id="stuError"></div>
         <div id="stuContent"><p class="loading">Loading…</p></div>

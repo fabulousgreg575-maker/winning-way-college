@@ -1034,6 +1034,41 @@ async function handleUpdateSchool(request, env) {
   return json(await getSchool(env));
 }
 
+// ---------- start fresh (full reset) ----------
+// Wipes every record SchoolOS holds — students, payments, attendance,
+// results and expenses — and restarts student IDs at WWC-001. The school
+// settings stay as they are. The client only calls this after the teacher
+// typed RESET in the confirmation box, and the body must carry that same
+// word: the endpoint refuses to run without it. Children are deleted
+// before parents, and the batch runs as one transaction.
+async function handleResetAll(request, env) {
+  const body = await readJson(request);
+  if (!body || body.confirm !== 'RESET') {
+    return err(400, 'Type RESET to confirm.');
+  }
+  const counts = await env.DB.prepare(
+    'SELECT (SELECT COUNT(*) FROM students) AS students, (SELECT COUNT(*) FROM payments) AS payments, (SELECT COUNT(*) FROM attendance) AS attendance, (SELECT COUNT(*) FROM results) AS results, (SELECT COUNT(*) FROM expenses) AS expenses',
+  ).first();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM payments'),
+    env.DB.prepare('DELETE FROM attendance'),
+    env.DB.prepare('DELETE FROM results'),
+    env.DB.prepare('DELETE FROM expenses'),
+    env.DB.prepare('DELETE FROM students'),
+    env.DB.prepare("UPDATE meta SET value = '1' WHERE key = 'next_student_seq'"),
+  ]);
+  return json({
+    ok: true,
+    deleted: {
+      students: Number(counts?.students) || 0,
+      payments: Number(counts?.payments) || 0,
+      attendance: Number(counts?.attendance) || 0,
+      results: Number(counts?.results) || 0,
+      expenses: Number(counts?.expenses) || 0,
+    },
+  });
+}
+
 // ---------- router ----------
 export async function onRequest(context) {
   const { request, env, params } = context;
@@ -1064,6 +1099,7 @@ export async function onRequest(context) {
     if (segments[0] === 'admissions' && method === 'GET') return handleAdmissions(env);
     if (segments[0] === 'school' && method === 'GET') return json(await getSchool(env));
     if (segments[0] === 'school' && method === 'PATCH') return handleUpdateSchool(request, env);
+    if (segments[0] === 'reset-all' && method === 'POST') return handleResetAll(request, env);
 
     // Students
     if (segments[0] === 'students' && segments.length === 1 && method === 'GET') {
