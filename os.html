@@ -73,9 +73,13 @@
         <div class="view-head">
           <div>
             <h2>Students</h2>
-            <p>All students. Tap a row to open a student.</p>
+            <p>All students. Tap a card to open a student.</p>
           </div>
           <div class="view-actions">
+            <div class="view-switch" id="stuViewSwitch" role="group" aria-label="Change student list layout">
+              <button type="button" class="view-btn active" data-view="cards">Cards</button>
+              <button type="button" class="view-btn" data-view="table">Table</button>
+            </div>
             <button class="btn secondary" id="exportCsvBtn">Export CSV</button>
             <button class="btn" id="registerBtn">+ Register student</button>
           </div>
@@ -102,10 +106,8 @@
           </select>
           <input type="month" id="stuMonth" aria-label="Payment month">
         </div>
-        <div class="card">
-          <div id="stuError"></div>
-          <div id="stuContent"><p class="loading">Loading…</p></div>
-        </div>
+        <div id="stuError"></div>
+        <div id="stuContent"><p class="loading">Loading…</p></div>
       </section>
 
       <!-- ============ STUDENT PROFILE ============ -->

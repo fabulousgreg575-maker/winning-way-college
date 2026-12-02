@@ -401,6 +401,52 @@ td .sub{color:var(--muted);font-size:12.5px}
   padding-top:14px;font-size:13.5px;color:var(--muted);
 }
 
+/* ---------- Student cards ---------- */
+/* The default Students list: one large glass rectangle per student.
+   The name is the hero — big, bold, dark navy — then just a little info. */
+.view-switch{
+  display:inline-flex;gap:2px;padding:3px;
+  background:rgba(255,255,255,.72);
+  border:1px solid rgba(15,42,68,.14);border-radius:99px;
+  box-shadow:var(--glass-shadow-sm);
+}
+.view-btn{
+  border:none;background:none;padding:7px 14px;border-radius:99px;
+  font-size:13px;font-weight:700;color:var(--muted);
+}
+.view-btn.active{
+  background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;
+  box-shadow:0 4px 10px rgba(37,99,235,.3);
+}
+.stu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+.stu-card{
+  background:var(--card);
+  -webkit-backdrop-filter:blur(16px) saturate(1.5);
+  backdrop-filter:blur(16px) saturate(1.5);
+  border:1px solid rgba(255,255,255,.75);
+  border-radius:var(--radius);
+  box-shadow:var(--glass-shadow);
+  padding:20px 20px 16px;
+  cursor:pointer;
+  transition:transform .15s ease,box-shadow .15s ease;
+}
+.stu-card:hover{transform:translateY(-2px);box-shadow:0 16px 36px rgba(15,42,68,.14), inset 0 1px 0 rgba(255,255,255,.85)}
+.stu-card:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.stu-top{display:flex;gap:13px;align-items:center}
+.stu-avatar{width:50px;height:50px;font-size:17px}
+.stu-head{min-width:0}
+.stu-name{
+  font-size:21px;font-weight:800;letter-spacing:-.01em;line-height:1.2;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;
+}
+.stu-id{font-size:13px;color:var(--muted);margin-top:3px}
+.stu-pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:14px}
+.stu-facts{display:flex;gap:20px;flex-wrap:wrap;margin-top:14px}
+.stu-facts .f-label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+.stu-facts .f-val{font-size:14px;font-weight:700;margin-top:2px;color:var(--ink);font-variant-numeric:tabular-nums}
+.stu-facts .f-val.owes{color:var(--red)}
+.stu-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+
 /* ---------- Profile ---------- */
 .profile-head{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .avatar{
@@ -537,6 +583,10 @@ td .sub{color:var(--muted);font-size:12.5px}
   th,td{padding:10px 8px}
   .stat .value{font-size:30px}
   .stat .value.money{font-size:27px}
+}
+@media (max-width:560px){
+  .stu-grid{grid-template-columns:1fr}
+  .stu-name{font-size:20px}
 }
 .menu-btn{
   display:none;align-items:center;justify-content:center;

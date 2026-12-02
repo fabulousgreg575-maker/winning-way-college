@@ -149,7 +149,7 @@ var state = {
   view: 'dashboard',
   catalog: null,
   dashMonth: monthStr(),
-  stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, type:'', typeCounts:null, rows:[], total:0, totalPages:1},
+  stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, type:'', typeCounts:null, rows:[], total:0, totalPages:1, view:'cards'},
   profileId: null,
   profileYear: new Date().getFullYear(),
   expMonth: monthStr(),
@@ -430,6 +430,13 @@ $('#stuSort').addEventListener('change', function(){ state.stu.sort = this.value
 $('#stuMonth').addEventListener('change', function(){ state.stu.month = this.value || monthStr(); state.stu.page = 1; loadStudents(); });
 $('#registerBtn').addEventListener('click', openRegisterModal);
 $('#exportCsvBtn').addEventListener('click', exportCsv);
+$$('#stuViewSwitch .view-btn').forEach(function(b){
+  b.addEventListener('click', function(){
+    state.stu.view = b.getAttribute('data-view');
+    $$('#stuViewSwitch .view-btn').forEach(function(x){ x.classList.toggle('active', x === b); });
+    loadStudents();
+  });
+});
 
 /* ---------- Student type toggle ---------- */
 function renderTypeToggle(){
@@ -454,6 +461,75 @@ function renderTypeToggle(){
   });
 }
 
+function studentById(id){
+  for (var i = 0; i < state.stu.rows.length; i++){
+    if (String(state.stu.rows[i].id) === String(id)) return state.stu.rows[i];
+  }
+  return null;
+}
+
+function pagerHtml(s){
+  return '<div class="pager"><span>' + s.total + ' student' + (s.total === 1 ? '' : 's') +
+    ' &middot; Page ' + s.page + ' of ' + s.totalPages + '</span>' +
+    '<button class="btn secondary small" id="prevPage" ' + (s.page <= 1 ? 'disabled' : '') + '>&larr; Prev</button>' +
+    '<button class="btn secondary small" id="nextPage" ' + (s.page >= s.totalPages ? 'disabled' : '') + '>Next &rarr;</button></div>';
+}
+
+/* Cards are the default list: one large glass rectangle per student,
+   name big and first, then just a little information. */
+function renderStudentCards(){
+  var s = state.stu;
+  var html = '<div class="stu-grid">' + s.rows.map(function(st){
+    var initials = String(st.name || '?').split(/\s+/).map(function(w){ return w[0]; }).slice(0,2).join('').toUpperCase();
+    return '<article class="stu-card" data-id="' + esc(st.id) + '" tabindex="0" role="button" aria-label="Open ' + esc(st.name) + '">' +
+      '<div class="stu-top"><div class="avatar stu-avatar">' + esc(initials) + '</div>' +
+      '<div class="stu-head"><div class="stu-name">' + esc(st.name) + '</div>' +
+      '<div class="stu-id">' + esc(st.id) + (st.class ? ' &middot; ' + esc(st.class) : '') + '</div></div></div>' +
+      '<div class="stu-pills">' + typePill(st.studentType) + ' ' + pillFor(st.paymentStatus) + ' ' +
+      ((st.status || '').toLowerCase() === 'inactive'
+        ? '<span class="pill inactive">Inactive</span>'
+        : '<span class="pill active">Active</span>') + '</div>' +
+      '<div class="stu-facts">' +
+      '<div><div class="f-label">Phone</div><div class="f-val">' + esc(st.phone || '—') + '</div></div>' +
+      '<div><div class="f-label">Admitted</div><div class="f-val">' + esc(prettyDate(st.admissionDate)) + '</div></div>' +
+      '<div><div class="f-label">Balance</div><div class="f-val' + (Number(st.balance) > 0 ? ' owes' : '') + '">' + money(st.balance) + '</div></div>' +
+      '</div>' +
+      '<div class="stu-actions">' +
+      '<button class="btn small" data-act="view" data-id="' + esc(st.id) + '">View</button>' +
+      '<button class="btn secondary small" data-act="edit" data-id="' + esc(st.id) + '">Edit</button>' +
+      '<button class="btn secondary small" data-act="pay" data-id="' + esc(st.id) + '">Record payment</button>' +
+      '</div></article>';
+  }).join('') + '</div>';
+  return html + pagerHtml(s);
+}
+
+/* The old spreadsheet table, kept behind the Table switch. */
+function renderStudentTable(){
+  var s = state.stu;
+  var html = '<div class="card"><div class="table-wrap"><table><thead><tr>' +
+    '<th>ID</th><th>Name</th><th>Phone</th><th>Class</th><th>Type</th><th>Subjects</th>' +
+    '<th>Admission date</th><th>Payment</th><th class="num">Balance</th><th>Status</th>' +
+    '</tr></thead><tbody>';
+  s.rows.forEach(function(st){
+    html += '<tr data-id="' + esc(st.id) + '">' +
+      '<td>' + esc(st.id) + '</td>' +
+      '<td><strong>' + esc(st.name) + '</strong></td>' +
+      '<td>' + esc(st.phone || '—') + '</td>' +
+      '<td>' + esc(st.class || '—') + '</td>' +
+      '<td>' + typePill(st.studentType) + '</td>' +
+      '<td>' + esc((st.subjects || []).join(', ') || '—') + '</td>' +
+      '<td>' + esc(prettyDate(st.admissionDate)) + '</td>' +
+      '<td>' + pillFor(st.paymentStatus) + '</td>' +
+      '<td class="num">' + money(st.balance) + '</td>' +
+      '<td>' + ((st.status || '').toLowerCase() === 'inactive'
+          ? '<span class="pill inactive">Inactive</span>'
+          : '<span class="pill active">Active</span>') + '</td>' +
+      '</tr>';
+  });
+  html += '</tbody></table></div>' + pagerHtml(s) + '</div>';
+  return html;
+}
+
 function loadStudents(){
   var box = $('#stuContent'), errBox = $('#stuError');
   errBox.innerHTML = '';
@@ -474,42 +550,35 @@ function loadStudents(){
     s.typeCounts = d.typeCounts || null;
     renderTypeToggle();
     if (!s.rows.length){
-      box.innerHTML = '<p class="empty">' +
+      box.innerHTML = '<div class="card"><p class="empty">' +
         (s.search || s.cls || s.status || s.payment !== 'all' || s.type
           ? 'No students match these filters.'
           : 'No students registered yet. Tap "Register student" to add the first one.') +
-        '</p>';
+        '</p></div>';
       return;
     }
-    var html = '<div class="table-wrap"><table><thead><tr>' +
-      '<th>ID</th><th>Name</th><th>Phone</th><th>Class</th><th>Type</th><th>Subjects</th>' +
-      '<th>Admission date</th><th>Payment</th><th class="num">Balance</th><th>Status</th>' +
-      '</tr></thead><tbody>';
-    s.rows.forEach(function(st){
-      html += '<tr data-id="' + esc(st.id) + '">' +
-        '<td>' + esc(st.id) + '</td>' +
-        '<td><strong>' + esc(st.name) + '</strong></td>' +
-        '<td>' + esc(st.phone || '—') + '</td>' +
-        '<td>' + esc(st.class || '—') + '</td>' +
-        '<td>' + typePill(st.studentType) + '</td>' +
-        '<td>' + esc((st.subjects || []).join(', ') || '—') + '</td>' +
-        '<td>' + esc(prettyDate(st.admissionDate)) + '</td>' +
-        '<td>' + pillFor(st.paymentStatus) + '</td>' +
-        '<td class="num">' + money(st.balance) + '</td>' +
-        '<td>' + ((st.status || '').toLowerCase() === 'inactive'
-            ? '<span class="pill inactive">Inactive</span>'
-            : '<span class="pill active">Active</span>') + '</td>' +
-        '</tr>';
-    });
-    html += '</tbody></table></div>';
-    html += '<div class="pager"><span>' + s.total + ' student' + (s.total === 1 ? '' : 's') +
-      ' &middot; Page ' + s.page + ' of ' + s.totalPages + '</span>' +
-      '<button class="btn secondary small" id="prevPage" ' + (s.page <= 1 ? 'disabled' : '') + '>&larr; Prev</button>' +
-      '<button class="btn secondary small" id="nextPage" ' + (s.page >= s.totalPages ? 'disabled' : '') + '>Next &rarr;</button></div>';
-    box.innerHTML = html;
-    box.querySelectorAll('tbody tr').forEach(function(tr){
-      tr.addEventListener('click', function(){ openProfile(tr.getAttribute('data-id')); });
-    });
+    box.innerHTML = (s.view === 'table') ? renderStudentTable() : renderStudentCards();
+    if (s.view === 'table'){
+      box.querySelectorAll('tbody tr').forEach(function(tr){
+        tr.addEventListener('click', function(){ openProfile(tr.getAttribute('data-id')); });
+      });
+    } else {
+      box.querySelectorAll('.stu-card').forEach(function(card){
+        card.addEventListener('click', function(){ openProfile(card.getAttribute('data-id')); });
+        card.addEventListener('keydown', function(e){
+          if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); openProfile(card.getAttribute('data-id')); }
+        });
+      });
+      box.querySelectorAll('[data-act]').forEach(function(b){
+        b.addEventListener('click', function(e){
+          e.stopPropagation();
+          var id = b.getAttribute('data-id'), act = b.getAttribute('data-act');
+          if (act === 'view') openProfile(id);
+          else if (act === 'edit'){ var st = studentById(id); if (st) openEditModal(st); }
+          else if (act === 'pay') openPaymentModal(id, s.month);
+        });
+      });
+    }
     var prev = $('#prevPage'), next = $('#nextPage');
     if (prev) prev.addEventListener('click', function(){ if (s.page > 1){ s.page--; loadStudents(); } });
     if (next) next.addEventListener('click', function(){ if (s.page < s.totalPages){ s.page++; loadStudents(); } });
