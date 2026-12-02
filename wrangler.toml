@@ -10,4 +10,4 @@ pages_build_output_dir = "."
 [[d1_databases]]
 binding = "DB"
 database_name = "winning-way-college-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "fcdb4078-86b8-4e2b-86d7-102ec0be70d7"
