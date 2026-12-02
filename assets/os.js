@@ -266,7 +266,24 @@ function pillFor(status){
   var s = (status || '').toLowerCase();
   if (s === 'paid') return '<span class="pill paid">Paid</span>';
   if (s === 'partial') return '<span class="pill partial">Partial</span>';
+  if (s === 'none') return '<span class="pill none">No fee</span>';
   return '<span class="pill unpaid">Unpaid</span>';
+}
+
+/* One tap, no typing: mark a whole month paid. The server works out the
+   amount from the student's fee, so the teacher never types 200. */
+function markAsPaid(studentId, month, onDone){
+  api('/payments/mark-paid', {method:'POST', body:{studentId: studentId, month: month}}).then(function(d){
+    if (d.alreadyPaid){
+      toast('Already paid for ' + monthName(month) + ' — nothing was charged twice.');
+    } else {
+      toast('Marked as paid — ' + money(d.paid) + ' for ' + monthName(month) +
+        ' (' + ((d.payment && d.payment.method) || 'Cash') + ').');
+    }
+    if (typeof onDone === 'function') onDone(d);
+  }).catch(function(err){
+    toast(err.message || 'Could not mark as paid.', true);
+  });
 }
 
 function loadDashboard(){
@@ -362,6 +379,7 @@ function loadDashboard(){
       html += '<ul class="list">' + unpaid.map(function(u){
         return '<li><span class="grow"><strong>' + esc(u.name) + '</strong><br><span class="meta">' + esc(u.class || '') + (u.phone ? ' &middot; ' + esc(u.phone) : '') + '</span></span>' +
           '<span class="amount">' + money(u.balance) + '</span>' +
+          '<button class="btn mark-paid small" data-mark-paid="' + esc(u.id) + '">\u2713 Mark as paid</button>' +
           '<button class="link-btn" data-open-student="' + esc(u.id) + '">Open</button></li>';
       }).join('') + '</ul>';
     }
@@ -405,6 +423,12 @@ function loadDashboard(){
     });
     box.querySelectorAll('[data-open-student]').forEach(function(b){
       b.addEventListener('click', function(){ openProfile(b.getAttribute('data-open-student')); });
+    });
+    box.querySelectorAll('[data-mark-paid]').forEach(function(b){
+      b.addEventListener('click', function(){
+        b.disabled = true;
+        markAsPaid(b.getAttribute('data-mark-paid'), state.dashMonth, function(){ loadDashboard(); });
+      });
     });
   }).catch(function(err){
     if (err && err.message === 'unauthorised') return;
@@ -497,6 +521,11 @@ function renderStudentCards(){
       '<div class="stu-actions">' +
       '<button class="btn small" data-act="view" data-id="' + esc(st.id) + '">View</button>' +
       '<button class="btn secondary small" data-act="edit" data-id="' + esc(st.id) + '">Edit</button>' +
+      ((st.paymentStatus || '').toLowerCase() === 'paid'
+        ? '<span class="paid-tag">\u2713 Paid</span>'
+        : (Number(st.feePerMonth) > 0
+          ? '<button class="btn mark-paid small" data-act="markpaid" data-id="' + esc(st.id) + '">\u2713 Mark as paid</button>'
+          : '')) +
       '<button class="btn secondary small" data-act="pay" data-id="' + esc(st.id) + '">Record payment</button>' +
       '</div></article>';
   }).join('') + '</div>';
@@ -576,6 +605,7 @@ function loadStudents(){
           if (act === 'view') openProfile(id);
           else if (act === 'edit'){ var st = studentById(id); if (st) openEditModal(st); }
           else if (act === 'pay') openPaymentModal(id, s.month);
+          else if (act === 'markpaid') markAsPaid(id, s.month, function(){ loadStudents(); });
         });
       });
     }
@@ -685,7 +715,7 @@ function loadProfile(){
   var box = $('#profileContent'), errBox = $('#profileError');
   errBox.innerHTML = '';
   box.innerHTML = '<p class="loading">Loading…</p>';
-  api('/students/' + encodeURIComponent(state.profileId) + '?year=' + state.profileYear).then(function(d){
+  api('/students/' + encodeURIComponent(state.profileId) + '?year=' + state.profileYear + '&month=' + encodeURIComponent(monthStr())).then(function(d){
     var st = d.student;
     if (!st){ box.innerHTML = '<p class="empty">Student not found.</p>'; return; }
     var initials = st.name.split(/\s+/).map(function(w){ return w[0]; }).slice(0,2).join('').toUpperCase();
@@ -702,9 +732,16 @@ function loadProfile(){
         ? '<span class="pill inactive">Inactive</span>' : '<span class="pill active">Active</span>') +
       ' ' + pillFor(st.paymentStatus) + '</div></div>' +
       '<div class="p-actions">' +
+      ((st.paymentStatus || '').toLowerCase() === 'paid'
+        ? '<span class="paid-tag">\u2713 Paid — ' + esc(monthName(st.statusMonth || monthStr())) + '</span>'
+        : (Number(st.feePerMonth) > 0
+          ? '<button class="btn mark-paid small" id="pfMarkPaid">\u2713 Mark as paid</button>'
+          : '<span class="pill none">No fee set</span>')) +
       '<button class="btn secondary" id="pfEdit">Edit</button>' +
       '<button class="btn danger" id="pfDelete">Delete</button>' +
       '</div></div>' +
+      (Number(st.feePerMonth) > 0 ? '' :
+        '<p class="hint" style="margin-top:10px">No monthly fee set for this student yet — tap Edit and set the fee, then payments will count properly.</p>') +
       '<div class="kv">' +
       '<div><div class="k">Student type</div><div class="v">' + esc(typeLabel(st.studentType)) + '</div></div>' +
       '<div><div class="k">Admission date</div><div class="v">' + esc(prettyDate(st.admissionDate)) + '</div></div>' +
@@ -784,6 +821,11 @@ function loadProfile(){
     box.innerHTML = html;
 
     $('#pfEdit').addEventListener('click', function(){ openEditModal(st); });
+    var pfMark = $('#pfMarkPaid');
+    if (pfMark) pfMark.addEventListener('click', function(){
+      pfMark.disabled = true;
+      markAsPaid(st.id, st.statusMonth || monthStr(), function(){ loadProfile(); });
+    });
     $('#pfDelete').addEventListener('click', function(){
       confirmModal('Delete student?', 'This will delete ' + st.name + ' and all their payments, attendance and results. This cannot be undone.', 'Delete', function(){
         api('/students/' + encodeURIComponent(st.id), {method:'DELETE'}).then(function(){
@@ -880,6 +922,60 @@ function openEditModal(st){
 /* ---------- Record payment ---------- */
 function openPaymentModal(studentId, month){
   month = month || monthStr();
+  /* Prefill: what is still owed for the chosen month, so a full payment is
+     one tap on Save. pmRemaining is what the Save button and the live hint
+     read. pmToken stops a slow reply for an old student/month overwriting
+     the current one. */
+  var pmRemaining = null, pmToken = 0;
+  function updateOwedHint(){
+    var owedEl = $('#pmOwed'), amtEl = $('#pmAmount');
+    if (!owedEl || !amtEl || pmRemaining === null) return;
+    var typed = Number(amtEl.value);
+    if (!typed || typed <= 0) return;
+    if (typed + 0.01 >= pmRemaining){
+      owedEl.textContent = 'That covers the full fee — this will show as Paid \u2713.';
+      owedEl.classList.add('ok');
+    } else {
+      owedEl.textContent = 'Still owed after this payment: ' + money(Math.round((pmRemaining - typed) * 100) / 100) + '.';
+      owedEl.classList.remove('ok');
+    }
+  }
+  function refreshPaymentPrefill(){
+    var owedEl = $('#pmOwed'), amtEl = $('#pmAmount'), selEl = $('#pmStudent'), monEl = $('#pmMonth');
+    if (!owedEl || !amtEl || !selEl) return;
+    var sid = selEl.value, mon = (monEl && monEl.value) || month;
+    if (!sid || !mon){ owedEl.textContent = ''; pmRemaining = null; return; }
+    var my = ++pmToken;
+    api('/students/' + encodeURIComponent(sid) + '?year=' + mon.slice(0, 4) + '&month=' + encodeURIComponent(mon)).then(function(d){
+      if (my !== pmToken) return;
+      var st = d.student || {}, grid = d.grid || [], cell = null;
+      for (var i = 0; i < grid.length; i++){ if (grid[i].month === mon){ cell = grid[i]; break; } }
+      var fee = Number(st.feePerMonth) || 0;
+      var paid = cell ? (Number(cell.paid) || 0) : 0;
+      var remaining = Math.max(0, Math.round((fee - paid) * 100) / 100);
+      if (remaining <= 0.01) remaining = 0;
+      var methodEl = $('#pmMethod');
+      var lastMethod = (d.payments && d.payments[0] && d.payments[0].method) || '';
+      if (methodEl && lastMethod) methodEl.value = lastMethod;
+      pmRemaining = remaining;
+      if (fee <= 0){
+        owedEl.textContent = 'No monthly fee set for this student — set it in Edit student, or type any amount.';
+        owedEl.classList.remove('ok');
+        return;
+      }
+      if (remaining === 0){
+        owedEl.textContent = 'Already paid in full for ' + monthName(mon) + ' \u2713 — nothing is owed.';
+        owedEl.classList.add('ok');
+        amtEl.value = '';
+        amtEl.placeholder = '0.00';
+      } else {
+        owedEl.textContent = 'Still owed for ' + monthName(mon) + ': ' + money(remaining) +
+          (paid > 0 ? ' (already paid ' + money(paid) + ')' : '') + ' — the amount is filled in for you.';
+        owedEl.classList.remove('ok');
+        amtEl.value = remaining.toFixed(2);
+      }
+    }).catch(function(){ /* leave the amount blank; the teacher can type it */ });
+  }
   var bodyHtml =
     '<div class="field"><label for="pmStudent">Student</label>' +
       '<select id="pmStudent"><option value="">Loading students…</option></select></div>' +
@@ -887,6 +983,7 @@ function openPaymentModal(studentId, month){
       '<div class="field"><label for="pmMonth">Month</label><input type="month" id="pmMonth" value="' + esc(month) + '"></div>' +
       '<div class="field"><label for="pmAmount">Amount (GH\u20B5) <span class="req">*</span></label><input type="number" id="pmAmount" min="0" step="0.01" placeholder="0.00"></div>' +
     '</div>' +
+    '<p class="help pm-owed" id="pmOwed"></p>' +
     '<div class="form-row">' +
       '<div class="field"><label for="pmMethod">Method</label><select id="pmMethod">' +
         '<option>Cash</option><option>MoMo</option><option>Bank transfer</option></select></div>' +
@@ -899,7 +996,11 @@ function openPaymentModal(studentId, month){
       var sid = $('#pmStudent').value;
       var amount = Number($('#pmAmount').value);
       if (!sid){ modalError('Please pick a student.'); return; }
-      if (!amount || amount <= 0){ modalError('Please type an amount more than 0.'); $('#pmAmount').focus(); return; }
+      if (!amount || amount <= 0){
+        if (pmRemaining === 0){ modalError('Already paid in full for this month — nothing is owed.'); }
+        else { modalError('Please type an amount more than 0.'); $('#pmAmount').focus(); }
+        return;
+      }
       api('/payments', {method:'POST', body:{
         studentId: sid,
         month: $('#pmMonth').value || monthStr(),
@@ -926,10 +1027,15 @@ function openPaymentModal(studentId, month){
         esc(s.name) + ' (' + esc(s.id) + ')</option>';
     }).join('');
     if (!studentId && rows.length) sel.value = rows[0].id;
+    refreshPaymentPrefill();
   }).catch(function(){
     var sel = $('#pmStudent');
     if (sel) sel.innerHTML = '<option value="">Could not load students</option>';
   });
+  var pmSel = $('#pmStudent'), pmMon = $('#pmMonth'), pmAmt = $('#pmAmount');
+  if (pmSel) pmSel.addEventListener('change', refreshPaymentPrefill);
+  if (pmMon) pmMon.addEventListener('change', refreshPaymentPrefill);
+  if (pmAmt) pmAmt.addEventListener('input', updateOwedHint);
   setTimeout(function(){ var f = $('#pmAmount'); if (f) f.focus(); }, 50);
 }
 

@@ -145,6 +145,24 @@ function monthLabel(ym) {
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
+// What is still owed for a month. One pesewa of slack: 199.99 against a
+// 200 fee is a full payment, not a rounding argument. Amounts are rounded
+// to pesewas first, so 199.995 never sneaks in as "still owed".
+function remainingDue(fee, paid) {
+  const rem = round2((Number(fee) || 0) - (Number(paid) || 0));
+  return rem <= 0.01 ? 0 : rem;
+}
+// The one rule for every status pill in the app — list, cards, profile,
+// grid, dashboard. Paid means the month's fee is covered (or overpaid).
+// No fee set yet: money in counts as paid, nothing in means "no fee".
+function paymentStatusFor(fee, paid) {
+  fee = round2(fee);
+  paid = round2(paid);
+  if (fee <= 0) return paid > 0 ? 'paid' : 'none';
+  if (remainingDue(fee, paid) === 0) return 'paid';
+  if (paid > 0) return 'partial';
+  return 'unpaid';
+}
 function parseSubjects(raw) {
   try {
     const arr = JSON.parse(raw || '[]');
@@ -244,12 +262,6 @@ async function paidByStudentForMonth(env, month) {
   for (const r of rows.results || []) map.set(r.student_id, Number(r.paid) || 0);
   return map;
 }
-function paymentStatusFor(fee, paid) {
-  if (fee > 0 && paid >= fee) return 'paid';
-  if (paid > 0) return 'partial';
-  if (fee > 0) return 'unpaid';
-  return 'none';
-}
 async function handleListStudents(request, env) {
   const url = new URL(request.url);
   const search = (url.searchParams.get('search') || '').trim();
@@ -283,7 +295,7 @@ async function handleListStudents(request, env) {
   let list = (rows.results || []).map((r) => {
     const s = studentRow(r);
     const paid = paidMap.get(s.id) || 0;
-    const balance = Math.max(0, round2(s.feePerMonth - paid));
+    const balance = remainingDue(s.feePerMonth, paid);
     return { ...s, paymentStatus: paymentStatusFor(s.feePerMonth, paid), balance };
   });
   if (payment !== 'all') {
@@ -354,10 +366,27 @@ async function handleCreateStudent(request, env) {
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
   return json({ student: studentRow(row) }, 201);
 }
-async function handleGetStudent(env, id, year) {
+async function handleGetStudent(request, env, id, year) {
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
   if (!row) return err(404, 'Student not found.');
   const s = studentRow(row);
+  // The profile header shows this month's payment pill, so the student
+  // carries it — before this fix the field was never set and the header
+  // always read "Unpaid" even after a full payment. The month comes from
+  // the browser so it matches the month the teacher is looking at.
+  const statusMonth = isMonth(new URL(request.url).searchParams.get('month'))
+    ? new URL(request.url).searchParams.get('month')
+    : monthNow();
+  const paidThisMonthRow = await env.DB.prepare(
+    'SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE student_id = ? AND month = ?',
+  )
+    .bind(id, statusMonth)
+    .first();
+  const paidThisMonth = Number(paidThisMonthRow?.paid) || 0;
+  s.paymentStatus = paymentStatusFor(s.feePerMonth, paidThisMonth);
+  s.paidThisMonth = round2(paidThisMonth);
+  s.balanceThisMonth = remainingDue(s.feePerMonth, paidThisMonth);
+  s.statusMonth = statusMonth;
   const y = /^\d{4}$/.test(String(year || '')) ? String(year) : String(new Date().getUTCFullYear());
   const payRows = await env.DB.prepare(
     'SELECT month, COALESCE(SUM(amount), 0) AS paid FROM payments WHERE student_id = ? AND substr(month, 1, 4) = ? GROUP BY month',
@@ -416,7 +445,7 @@ async function handleGetStudent(env, id, year) {
     const [ny, nm] = nowYm.split('-').map(Number);
     while (yy < ny || (yy === ny && mm <= nm)) {
       const m = `${yy}-${String(mm).padStart(2, '0')}`;
-      outstanding += Math.max(0, round2(s.feePerMonth - (paidMapAll.get(m) || 0)));
+      outstanding += remainingDue(s.feePerMonth, paidMapAll.get(m) || 0);
       mm++;
       if (mm > 12) {
         mm = 1;
@@ -534,13 +563,13 @@ async function handleDashboard(request, env) {
     const paid = paidMap.get(r.id) || 0;
     expected += fee;
     collected += paid;
-    if (fee > 0 && paid < fee) {
+    if (remainingDue(fee, paid) > 0) {
       unpaid.push({
         id: r.id,
         name: r.name,
         phone: r.phone || '',
         class: r.class,
-        balance: round2(fee - paid),
+        balance: remainingDue(fee, paid),
       });
     }
   }
@@ -667,6 +696,77 @@ async function handleRecordPayment(request, env) {
     .first();
   return json(
     {
+      payment: {
+        id: payment.id,
+        studentId: payment.student_id,
+        month: payment.month,
+        amount: Number(payment.amount),
+        method: payment.method,
+        paidDate: payment.paid_date,
+        note: payment.note || '',
+      },
+    },
+    201,
+  );
+}
+// One tap, no typing: record the full monthly fee as paid for a month.
+// The server works out the remaining balance itself, so the teacher never
+// has to type 200 — and it can never double-charge: if the month is
+// already fully paid it just says so and records nothing.
+async function handleMarkPaid(request, env) {
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const studentId = String(body.studentId || '').trim();
+  const month = String(body.month || '').trim();
+  const method = String(body.method || '').trim();
+  if (!studentId) return err(400, 'Choose a student.');
+  if (!isMonth(month)) return err(400, 'Choose a valid month.');
+  const student = await env.DB.prepare(
+    'SELECT id, name, fee_per_month FROM students WHERE id = ?',
+  )
+    .bind(studentId)
+    .first();
+  if (!student) return err(404, 'Student not found.');
+  const fee = Number(student.fee_per_month) || 0;
+  if (fee <= 0) return err(400, 'Set the monthly fee for this student first.');
+  const paidRow = await env.DB.prepare(
+    'SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE student_id = ? AND month = ?',
+  )
+    .bind(studentId, month)
+    .first();
+  const paid = Number(paidRow?.paid) || 0;
+  const remaining = remainingDue(fee, paid);
+  if (remaining === 0) {
+    return json({ alreadyPaid: true, status: 'paid', fee: round2(fee), paid: round2(paid), remaining: 0, month });
+  }
+  // Method: the one the teacher picked, else the student's last-used
+  // method, else Cash — so the tap stays one tap.
+  let useMethod = PAYMENT_METHODS.includes(method) ? method : '';
+  if (!useMethod) {
+    const last = await env.DB.prepare(
+      'SELECT method FROM payments WHERE student_id = ? ORDER BY paid_date DESC, id DESC LIMIT 1',
+    )
+      .bind(studentId)
+      .first();
+    useMethod = last && PAYMENT_METHODS.includes(last.method) ? last.method : 'Cash';
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const res = await env.DB.prepare(
+    'INSERT INTO payments (student_id, month, amount, method, paid_date, note) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(studentId, month, remaining, useMethod, today, 'Full payment')
+    .run();
+  const payment = await env.DB.prepare('SELECT * FROM payments WHERE id = ?')
+    .bind(res.meta.last_row_id)
+    .first();
+  return json(
+    {
+      alreadyPaid: false,
+      status: 'paid',
+      fee: round2(fee),
+      paid: round2(paid + remaining),
+      remaining: 0,
+      month,
       payment: {
         id: payment.id,
         studentId: payment.student_id,
@@ -976,7 +1076,7 @@ export async function onRequest(context) {
       return handleSearchStudents(request, env);
     }
     if (segments[0] === 'students' && segments[1] && method === 'GET') {
-      return handleGetStudent(env, segments[1], new URL(request.url).searchParams.get('year'));
+      return handleGetStudent(request, env, segments[1], new URL(request.url).searchParams.get('year'));
     }
     if (segments[0] === 'students' && segments[1] && method === 'PATCH') {
       return handleUpdateStudent(request, env, segments[1]);
@@ -991,6 +1091,9 @@ export async function onRequest(context) {
     }
     if (segments[0] === 'payments' && segments.length === 1 && method === 'POST') {
       return handleRecordPayment(request, env);
+    }
+    if (segments[0] === 'payments' && segments[1] === 'mark-paid' && method === 'POST') {
+      return handleMarkPaid(request, env);
     }
     if (segments[0] === 'payments' && segments[1] && method === 'DELETE') {
       return handleDeletePayment(env, segments[1]);

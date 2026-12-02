@@ -604,3 +604,24 @@ td .sub{color:var(--muted);font-size:12.5px}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none !important;animation:none !important}
 }
+
+/* ---------- Payments: one-tap "Mark as paid" ---------- */
+/* Solid green so it reads as "done" at a glance. */
+.btn.mark-paid{
+  background:linear-gradient(180deg,#1f9d4d,#15803d);color:#fff;border-color:#127a37;
+  box-shadow:0 8px 20px rgba(21,128,61,.35);
+}
+.btn.mark-paid:hover{background:linear-gradient(180deg,#22a355,#15803d);box-shadow:0 8px 20px rgba(21,128,61,.45)}
+.btn.mark-paid:disabled{opacity:.6;cursor:wait}
+/* Shown in place of the button once the month is fully paid. */
+.paid-tag{
+  display:inline-flex;align-items:center;gap:6px;
+  font-weight:700;font-size:13.5px;color:var(--green);
+  padding:7px 12px;border-radius:999px;
+  background:var(--green-soft);border:1px solid #b5e2c2;
+}
+/* No monthly fee set yet — a grey pill, never a misleading Partial/Unpaid. */
+.pill.none{background:rgba(15,42,68,.07);color:var(--muted);border-color:rgba(15,42,68,.12)}
+/* "Still owed" line inside the Record payment modal. */
+.pm-owed{font-size:13.5px;font-weight:600;color:var(--ink-soft);margin-top:8px}
+.pm-owed.ok{color:var(--green)}
