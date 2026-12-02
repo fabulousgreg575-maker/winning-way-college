@@ -1,0 +1,1042 @@
+/* SchoolOS — Winning Way College. Vanilla JS, no libraries.
+   Talks to /api (Pages Functions + D1). Same-origin fetch, session cookie. */
+
+(function(){
+'use strict';
+
+/* ---------- Helpers ---------- */
+var $ = function(s){ return document.querySelector(s); };
+var $$ = function(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); };
+
+function esc(v){
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function money(n){
+  n = Number(n) || 0;
+  return 'GH\u20B5' + n.toLocaleString('en-GH', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+function todayStr(){
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+function monthStr(d){
+  d = d || new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
+}
+function monthName(ym){
+  var parts = ym.split('-');
+  var d = new Date(Number(parts[0]), Number(parts[1])-1, 1);
+  return d.toLocaleDateString('en-GH', {month:'long', year:'numeric'});
+}
+function prettyDate(iso){
+  if (!iso) return '—';
+  var d = new Date(iso + (iso.length === 10 ? 'T00:00:00' : ''));
+  if (isNaN(d)) return esc(iso);
+  return d.toLocaleDateString('en-GH', {day:'numeric', month:'short', year:'numeric'});
+}
+function debounce(fn, ms){
+  var t;
+  return function(){
+    var args = arguments, ctx = this;
+    clearTimeout(t);
+    t = setTimeout(function(){ fn.apply(ctx, args); }, ms);
+  };
+}
+
+/* ---------- API ---------- */
+function api(path, opts){
+  opts = opts || {};
+  opts.credentials = 'same-origin';
+  opts.headers = opts.headers || {};
+  if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)){
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  return fetch('/api' + path, opts).then(function(r){
+    if (r.status === 401){ window.location.replace('/admin.html'); throw new Error('unauthorised'); }
+    return r.json().catch(function(){ return {}; }).then(function(data){
+      if (!r.ok){
+        var err = new Error((data && data.error) || ('Request failed (' + r.status + ')'));
+        err.status = r.status; err.data = data;
+        throw err;
+      }
+      return data;
+    });
+  });
+}
+
+/* ---------- Toast ---------- */
+var toastTimer;
+function toast(msg, isError){
+  var t = $('#toast');
+  t.textContent = msg;
+  t.classList.toggle('error', !!isError);
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 3200);
+}
+
+/* ---------- Modal ---------- */
+var modalBackdrop = $('#modalBackdrop');
+function openModal(title, hint, bodyHtml, actions){
+  $('#modalTitle').textContent = title;
+  $('#modalHint').textContent = hint || '';
+  $('#modalError').classList.remove('show');
+  $('#modalError').textContent = '';
+  $('#modalBody').innerHTML = bodyHtml;
+  var wrap = $('#modalActions');
+  wrap.innerHTML = '';
+  (actions || []).forEach(function(a){
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn' + (a.kind ? ' ' + a.kind : '');
+    b.textContent = a.label;
+    b.addEventListener('click', a.onClick);
+    wrap.appendChild(b);
+  });
+  modalBackdrop.classList.add('open');
+}
+function closeModal(){ modalBackdrop.classList.remove('open'); }
+function modalError(msg){
+  var e = $('#modalError');
+  e.textContent = msg;
+  e.classList.add('show');
+}
+modalBackdrop.addEventListener('click', function(e){
+  if (e.target === modalBackdrop) closeModal();
+});
+document.addEventListener('keydown', function(e){
+  if (e.key === 'Escape') closeModal();
+});
+function confirmModal(title, text, okLabel, onOk){
+  openModal(title, '', '<p style="font-size:14.5px;line-height:1.55">' + esc(text) + '</p>', [
+    {label:'Cancel', kind:'secondary', onClick:closeModal},
+    {label:okLabel, kind:'danger', onClick:function(){ closeModal(); onOk(); }}
+  ]);
+}
+
+/* ---------- State ---------- */
+var state = {
+  view: 'dashboard',
+  catalog: null,
+  dashMonth: monthStr(),
+  stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, rows:[], total:0, totalPages:1},
+  profileId: null,
+  profileYear: new Date().getFullYear(),
+  expMonth: monthStr(),
+  attDate: todayStr(),
+  attMarks: {},      // studentId -> status
+  attLoaded: false
+};
+
+/* ---------- Auth check on load ---------- */
+api('/auth/status').then(function(d){
+  if (!d.authenticated) window.location.replace('/admin.html');
+}).catch(function(){ /* api() already redirects on 401; other errors stay on page */ });
+
+$('#todayDate').textContent = new Date().toLocaleDateString('en-GH', {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+
+/* ---------- Sidebar / nav ---------- */
+var sidebar = $('#sidebar'), scrim = $('#scrim');
+$('#menuBtn').addEventListener('click', function(){
+  sidebar.classList.add('open'); scrim.classList.add('show');
+});
+scrim.addEventListener('click', function(){
+  sidebar.classList.remove('open'); scrim.classList.remove('show');
+});
+
+var TITLES = {
+  dashboard:'Dashboard', students:'Students', profile:'Student',
+  admissions:'Admissions', expenses:'Expenses', attendance:'Attendance'
+};
+function showView(name){
+  state.view = name;
+  $$('.view').forEach(function(v){ v.classList.remove('active'); });
+  var el = $('#view-' + name);
+  if (el) el.classList.add('active');
+  $$('.nav-link').forEach(function(n){
+    n.classList.toggle('active', n.getAttribute('data-view') === name);
+  });
+  $('#pageTitle').textContent = TITLES[name] || name;
+  sidebar.classList.remove('open'); scrim.classList.remove('show');
+  window.scrollTo(0,0);
+  if (name === 'dashboard') loadDashboard();
+  if (name === 'students') loadStudents();
+  if (name === 'admissions') loadAdmissions();
+  if (name === 'expenses') loadExpenses();
+  if (name === 'attendance') loadAttendance();
+}
+$$('.nav-link').forEach(function(n){
+  n.addEventListener('click', function(){ showView(n.getAttribute('data-view')); });
+});
+
+$('#signOutBtn').addEventListener('click', function(){
+  api('/auth/logout', {method:'POST'}).catch(function(){}).finally(function(){
+    window.location.replace('/admin.html');
+  });
+});
+
+/* ---------- Top search ---------- */
+var topSearch = $('#topSearch'), searchDrop = $('#searchDrop');
+var doTopSearch = debounce(function(){
+  var q = topSearch.value.trim();
+  if (q.length < 2){ searchDrop.classList.remove('open'); searchDrop.innerHTML=''; return; }
+  api('/students/search?q=' + encodeURIComponent(q)).then(function(results){
+    if (!results || !results.length){
+      searchDrop.innerHTML = '<div class="search-empty">No student found for "' + esc(q) + '".</div>';
+    } else {
+      searchDrop.innerHTML = results.map(function(s){
+        return '<button class="search-item" data-id="' + esc(s.id) + '">' +
+          '<span class="s-name">' + esc(s.name) + '</span><br>' +
+          '<span class="s-meta">' + esc(s.id) + (s.class ? ' &middot; ' + esc(s.class) : '') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + '</span>' +
+          '</button>';
+      }).join('');
+    }
+    searchDrop.classList.add('open');
+  }).catch(function(){ searchDrop.classList.remove('open'); });
+}, 250);
+topSearch.addEventListener('input', doTopSearch);
+topSearch.addEventListener('focus', function(){ if (topSearch.value.trim().length >= 2) doTopSearch(); });
+searchDrop.addEventListener('click', function(e){
+  var btn = e.target.closest('.search-item');
+  if (!btn) return;
+  searchDrop.classList.remove('open');
+  topSearch.value = '';
+  openProfile(btn.getAttribute('data-id'));
+});
+document.addEventListener('click', function(e){
+  if (!e.target.closest('.top-search')) searchDrop.classList.remove('open');
+});
+
+/* ---------- Catalog ---------- */
+function loadCatalog(){
+  if (state.catalog) return Promise.resolve(state.catalog);
+  return api('/catalog').then(function(c){
+    state.catalog = c;
+    var sel = $('#stuClass');
+    (c.classes || []).forEach(function(cl){
+      var o = document.createElement('option');
+      o.value = cl; o.textContent = cl;
+      sel.appendChild(o);
+    });
+    return c;
+  }).catch(function(){
+    state.catalog = {classes:[], subjects:[]};
+    return state.catalog;
+  });
+}
+
+/* ---------- Dashboard ---------- */
+$('#dashMonth').value = state.dashMonth;
+$('#dashMonth').addEventListener('change', function(){
+  state.dashMonth = this.value || monthStr();
+  loadDashboard();
+});
+
+function pillFor(status){
+  var s = (status || '').toLowerCase();
+  if (s === 'paid') return '<span class="pill paid">Paid</span>';
+  if (s === 'partial') return '<span class="pill partial">Partial</span>';
+  return '<span class="pill unpaid">Unpaid</span>';
+}
+
+function loadDashboard(){
+  var box = $('#dashContent'), errBox = $('#dashError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  api('/dashboard?month=' + encodeURIComponent(state.dashMonth)).then(function(d){
+    var fin = d.finance || {}, st = d.students || {}, att = d.attendance || {};
+    var academics = d.academics || [], activity = d.recentActivity || [],
+        unpaid = d.unpaid || [], payments = d.recentPayments || [];
+    var pct = fin.collectionPct === null || fin.collectionPct === undefined ? 0 : fin.collectionPct;
+    var attPct = att.pct === null || att.pct === undefined ? null : att.pct;
+
+    var html = '';
+
+    html += '<div class="grid stats">';
+    html += stat('Total students', st.total ?? 0, '');
+    html += stat('Active students', st.active ?? 0, '');
+    html += stat('New admissions', st.newThisMonth ?? 0, 'this month');
+    html += stat('Fees collected', money(fin.collected), '', true);
+    html += stat('Fees expected', money(fin.expected), '', true);
+    html += stat('Fees outstanding', money(fin.outstanding), '', true);
+    html += stat('Expenses', money(fin.expenses), '', true);
+    html += stat('Net income', money(fin.netIncome), '', true);
+    html += '<div class="card stat"><div class="label">Payment collection</div>' +
+      '<div class="value">' + pct + '%</div>' +
+      '<div class="progress"><span style="width:' + Math.min(100, Math.max(0, pct)) + '%"></span></div></div>';
+    html += '<div class="card stat"><div class="label">Attendance this month</div>' +
+      '<div class="value">' + (attPct === null ? '—' : attPct + '%') + '</div>' +
+      '<div class="sub">' + (att.present || 0) + ' present &middot; ' + (att.absent || 0) + ' absent &middot; ' + (att.late || 0) + ' late</div></div>';
+    html += '</div>';
+
+    html += '<div class="grid two">';
+    // Subject performance
+    html += '<div class="card"><h2>Subject performance</h2><p class="hint">Average score per subject.</p>';
+    if (!academics.length){
+      html += '<p class="empty">No results yet. Add a result from a student profile.</p>';
+    } else {
+      academics.forEach(function(a){
+        var v = Math.min(100, Math.max(0, a.avgPct || 0));
+        html += '<div class="bar-row"><span class="b-name">' + esc(a.subject) + '</span>' +
+          '<span class="b-track"><span style="width:' + v + '%"></span></span>' +
+          '<span class="b-val">' + v + '%</span></div>';
+      });
+    }
+    html += '</div>';
+
+    // Recent activity
+    html += '<div class="card"><h2>Recent activity</h2><p class="hint">Latest registrations, payments and expenses.</p>';
+    if (!activity.length){
+      html += '<p class="empty">Nothing yet. Activity will show here when students register, pay or expenses are added.</p>';
+    } else {
+      html += '<ul class="list">' + activity.map(function(a){
+        var cls = a.type === 'payment' ? 'pay' : a.type === 'expense' ? 'exp' : 'reg';
+        return '<li><span class="dot ' + cls + '"></span><span class="grow">' + esc(a.text) + '</span>' +
+          '<span class="meta">' + esc(prettyDate(a.date)) + '</span></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div></div>';
+
+    html += '<div class="grid two">';
+    // Unpaid students
+    html += '<div class="card"><div class="card-head"><h2>Unpaid students — ' + esc(monthName(state.dashMonth)) + '</h2>' +
+      '<button class="link-btn" data-goto="students">View all</button></div>';
+    if (!unpaid.length){
+      html += '<p class="empty">No unpaid students this month.</p>';
+    } else {
+      html += '<ul class="list">' + unpaid.map(function(u){
+        return '<li><span class="grow"><strong>' + esc(u.name) + '</strong><br><span class="meta">' + esc(u.class || '') + (u.phone ? ' &middot; ' + esc(u.phone) : '') + '</span></span>' +
+          '<span class="amount">' + money(u.balance) + '</span>' +
+          '<button class="link-btn" data-open-student="' + esc(u.id) + '">Open</button></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div>';
+
+    // Recent payments
+    html += '<div class="card"><div class="card-head"><h2>Recent payments</h2>' +
+      '<button class="link-btn" data-goto="students">View students</button></div>';
+    if (!payments.length){
+      html += '<p class="empty">No payments yet.</p>';
+    } else {
+      html += '<ul class="list">' + payments.map(function(p){
+        return '<li><span class="dot pay"></span><span class="grow"><strong>' + esc(p.studentName) + '</strong><br>' +
+          '<span class="meta">' + esc(p.method || '') + ' &middot; ' + esc(prettyDate(p.paidDate)) + ' &middot; ' + esc(p.month || '') + '</span></span>' +
+          '<span class="amount">' + money(p.amount) + '</span></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div></div>';
+
+    // Quick actions
+    html += '<div class="card"><h2>Quick actions</h2><p class="hint">Do the common jobs in one tap.</p>' +
+      '<div class="view-actions">' +
+      '<button class="btn" id="qaRegister">Register student</button>' +
+      '<button class="btn secondary" id="qaPayment">Record payment</button>' +
+      '<button class="btn secondary" id="qaExpense">Add expense</button>' +
+      '<button class="btn secondary" id="qaAttendance">Take attendance</button>' +
+      '<button class="btn secondary" id="qaExpenses">See expenses</button>' +
+      '</div></div>';
+
+    box.innerHTML = html;
+    $('#dashHeading').textContent = 'Overview — ' + monthName(state.dashMonth);
+
+    var qr = $('#qaRegister'); if (qr) qr.addEventListener('click', openRegisterModal);
+    var qp = $('#qaPayment'); if (qp) qp.addEventListener('click', function(){ openPaymentModal(); });
+    var qe = $('#qaExpense'); if (qe) qe.addEventListener('click', openExpenseModal);
+    var qa = $('#qaAttendance'); if (qa) qa.addEventListener('click', function(){ showView('attendance'); });
+    var qx = $('#qaExpenses'); if (qx) qx.addEventListener('click', function(){ showView('expenses'); });
+
+    box.querySelectorAll('[data-goto]').forEach(function(b){
+      b.addEventListener('click', function(){ showView(b.getAttribute('data-goto')); });
+    });
+    box.querySelectorAll('[data-open-student]').forEach(function(b){
+      b.addEventListener('click', function(){ openProfile(b.getAttribute('data-open-student')); });
+    });
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load the dashboard. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+function stat(label, value, sub, isMoney){
+  return '<div class="card stat"><div class="label">' + esc(label) + '</div>' +
+    '<div class="value' + (isMoney ? ' money' : '') + '">' + (isMoney ? esc(value) : esc(String(value))) + '</div>' +
+    (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</div>';
+}
+
+/* ---------- Students list ---------- */
+$('#stuMonth').value = state.stu.month;
+var stuSearchDebounced = debounce(function(){ state.stu.search = $('#stuSearch').value.trim(); state.stu.page = 1; loadStudents(); }, 300);
+$('#stuSearch').addEventListener('input', stuSearchDebounced);
+$('#stuClass').addEventListener('change', function(){ state.stu.cls = this.value; state.stu.page = 1; loadStudents(); });
+$('#stuStatus').addEventListener('change', function(){ state.stu.status = this.value; state.stu.page = 1; loadStudents(); });
+$('#stuPayment').addEventListener('change', function(){ state.stu.payment = this.value; state.stu.page = 1; loadStudents(); });
+$('#stuSort').addEventListener('change', function(){ state.stu.sort = this.value; state.stu.page = 1; loadStudents(); });
+$('#stuMonth').addEventListener('change', function(){ state.stu.month = this.value || monthStr(); state.stu.page = 1; loadStudents(); });
+$('#registerBtn').addEventListener('click', openRegisterModal);
+$('#exportCsvBtn').addEventListener('click', exportCsv);
+
+function loadStudents(){
+  var box = $('#stuContent'), errBox = $('#stuError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  var s = state.stu;
+  var q = '/students?search=' + encodeURIComponent(s.search) +
+    '&class=' + encodeURIComponent(s.cls) +
+    '&status=' + encodeURIComponent(s.status) +
+    '&payment=' + encodeURIComponent(s.payment) +
+    '&sort=' + encodeURIComponent(s.sort) +
+    '&page=' + s.page + '&per_page=25&month=' + encodeURIComponent(s.month);
+  api(q).then(function(d){
+    s.rows = d.students || [];
+    s.total = d.total || 0;
+    s.page = d.page || 1;
+    s.totalPages = d.totalPages || 1;
+    if (!s.rows.length){
+      box.innerHTML = '<p class="empty">' +
+        (s.search || s.cls || s.status || s.payment !== 'all'
+          ? 'No students match these filters.'
+          : 'No students registered yet. Tap "Register student" to add the first one.') +
+        '</p>';
+      return;
+    }
+    var html = '<div class="table-wrap"><table><thead><tr>' +
+      '<th>ID</th><th>Name</th><th>Phone</th><th>Class</th><th>Subjects</th>' +
+      '<th>Admission date</th><th>Payment</th><th class="num">Balance</th><th>Status</th>' +
+      '</tr></thead><tbody>';
+    s.rows.forEach(function(st){
+      html += '<tr data-id="' + esc(st.id) + '">' +
+        '<td>' + esc(st.id) + '</td>' +
+        '<td><strong>' + esc(st.name) + '</strong></td>' +
+        '<td>' + esc(st.phone || '—') + '</td>' +
+        '<td>' + esc(st.class || '—') + '</td>' +
+        '<td>' + esc((st.subjects || []).join(', ') || '—') + '</td>' +
+        '<td>' + esc(prettyDate(st.admissionDate)) + '</td>' +
+        '<td>' + pillFor(st.paymentStatus) + '</td>' +
+        '<td class="num">' + money(st.balance) + '</td>' +
+        '<td>' + ((st.status || '').toLowerCase() === 'inactive'
+            ? '<span class="pill inactive">Inactive</span>'
+            : '<span class="pill active">Active</span>') + '</td>' +
+        '</tr>';
+    });
+    html += '</tbody></table></div>';
+    html += '<div class="pager"><span>' + s.total + ' student' + (s.total === 1 ? '' : 's') +
+      ' &middot; Page ' + s.page + ' of ' + s.totalPages + '</span>' +
+      '<button class="btn secondary small" id="prevPage" ' + (s.page <= 1 ? 'disabled' : '') + '>&larr; Prev</button>' +
+      '<button class="btn secondary small" id="nextPage" ' + (s.page >= s.totalPages ? 'disabled' : '') + '>Next &rarr;</button></div>';
+    box.innerHTML = html;
+    box.querySelectorAll('tbody tr').forEach(function(tr){
+      tr.addEventListener('click', function(){ openProfile(tr.getAttribute('data-id')); });
+    });
+    var prev = $('#prevPage'), next = $('#nextPage');
+    if (prev) prev.addEventListener('click', function(){ if (s.page > 1){ s.page--; loadStudents(); } });
+    if (next) next.addEventListener('click', function(){ if (s.page < s.totalPages){ s.page++; loadStudents(); } });
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load students. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+function exportCsv(){
+  var rows = state.stu.rows;
+  if (!rows.length){ toast('Nothing to export yet.', true); return; }
+  var head = ['ID','Name','Phone','Class','Subjects','Admission date','Payment status','Balance (GH\u20B5)','Status'];
+  function cell(v){
+    v = v === null || v === undefined ? '' : String(v);
+    return '"' + v.replace(/"/g, '""') + '"';
+  }
+  var lines = [head.map(cell).join(',')];
+  rows.forEach(function(st){
+    lines.push([
+      st.id, st.name, st.phone || '', st.class || '',
+      (st.subjects || []).join('; '), st.admissionDate || '',
+      st.paymentStatus || '', Number(st.balance) || 0, st.status || ''
+    ].map(cell).join(','));
+  });
+  var blob = new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'students-' + state.stu.month + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  toast('CSV downloaded.');
+}
+
+/* ---------- Register student ---------- */
+function openRegisterModal(){
+  loadCatalog().then(function(cat){
+    var classes = cat.classes || [], subjects = cat.subjects || [];
+    var classOpts = classes.length
+      ? classes.map(function(c){ return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('')
+      : '<option value="">—</option>';
+    var subjChecks = subjects.length
+      ? subjects.map(function(s){
+          return '<label class="check"><input type="checkbox" name="subjects" value="' + esc(s) + '"> ' + esc(s) + '</label>';
+        }).join('')
+      : '<p class="help">No subjects in the list yet.</p>';
+    openModal('Register student', 'Add a new student. The student ID is made for you.',
+      '<div class="field"><label for="rgName">Full name <span class="req">*</span></label>' +
+        '<input type="text" id="rgName" placeholder="e.g. Ama Mensah"></div>' +
+      '<div class="form-row">' +
+        '<div class="field"><label for="rgPhone">Phone</label><input type="tel" id="rgPhone" placeholder="e.g. 024 000 0000"></div>' +
+        '<div class="field"><label for="rgClass">Class</label><select id="rgClass">' + classOpts + '</select></div>' +
+      '</div>' +
+      '<div class="field"><label>Subjects</label><div class="checks">' + subjChecks + '</div></div>' +
+      '<div class="form-row">' +
+        '<div class="field"><label for="rgDate">Admission date</label><input type="date" id="rgDate" value="' + todayStr() + '"></div>' +
+        '<div class="field"><label for="rgFee">Fee per month (GH\u20B5)</label><input type="number" id="rgFee" min="0" step="0.01" value="0"><p class="help">May be 0 if no fee is charged.</p></div>' +
+      '</div>',
+      [
+        {label:'Cancel', kind:'secondary', onClick:closeModal},
+        {label:'Register', onClick:function(){
+          var name = $('#rgName').value.trim();
+          if (!name){ modalError('Please type the student\'s name.'); $('#rgName').focus(); return; }
+          var subjectsSel = $$('#modalBody input[name="subjects"]:checked').map(function(c){ return c.value; });
+          var body = {
+            name: name,
+            phone: $('#rgPhone').value.trim(),
+            class: $('#rgClass').value,
+            subjects: subjectsSel,
+            admissionDate: $('#rgDate').value || todayStr(),
+            feePerMonth: Number($('#rgFee').value) || 0
+          };
+          api('/students', {method:'POST', body:body}).then(function(d){
+            closeModal();
+            toast('Student registered' + (d.student && d.student.id ? ' — ' + d.student.id : '') + '.');
+            if (state.view === 'students') loadStudents();
+            if (state.view === 'dashboard') loadDashboard();
+          }).catch(function(err){
+            modalError(err.message || 'Could not register the student.');
+          });
+        }}
+      ]);
+    setTimeout(function(){ var f = $('#rgName'); if (f) f.focus(); }, 50);
+  });
+}
+
+/* ---------- Student profile ---------- */
+$('#backToStudents').addEventListener('click', function(){ showView('students'); });
+
+function openProfile(id){
+  state.profileId = id;
+  state.profileYear = new Date().getFullYear();
+  showView('profile');
+  loadProfile();
+}
+
+function loadProfile(){
+  var box = $('#profileContent'), errBox = $('#profileError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  api('/students/' + encodeURIComponent(state.profileId) + '?year=' + state.profileYear).then(function(d){
+    var st = d.student;
+    if (!st){ box.innerHTML = '<p class="empty">Student not found.</p>'; return; }
+    var initials = st.name.split(/\s+/).map(function(w){ return w[0]; }).slice(0,2).join('').toUpperCase();
+    var payments = d.payments || [], att = d.attendance || [], results = d.results || [], grid = d.grid || [];
+    var attPct = (d.attendancePct === null || d.attendancePct === undefined) ? null : d.attendancePct;
+
+    var html = '';
+    // Header card
+    html += '<div class="card"><div class="profile-head">' +
+      '<div class="avatar">' + esc(initials) + '</div>' +
+      '<div><div class="p-name">' + esc(st.name) + '</div>' +
+      '<div class="p-meta">' + esc(st.id) + (st.class ? ' &middot; ' + esc(st.class) : '') + (st.phone ? ' &middot; ' + esc(st.phone) : '') + '</div>' +
+      '<div style="margin-top:6px">' + ((st.status || '').toLowerCase() === 'inactive'
+        ? '<span class="pill inactive">Inactive</span>' : '<span class="pill active">Active</span>') +
+      ' ' + pillFor(st.paymentStatus) + '</div></div>' +
+      '<div class="p-actions">' +
+      '<button class="btn secondary" id="pfEdit">Edit</button>' +
+      '<button class="btn danger" id="pfDelete">Delete</button>' +
+      '</div></div>' +
+      '<div class="kv">' +
+      '<div><div class="k">Admission date</div><div class="v">' + esc(prettyDate(st.admissionDate)) + '</div></div>' +
+      '<div><div class="k">Fee per month</div><div class="v">' + money(st.feePerMonth) + '</div></div>' +
+      '<div><div class="k">Subjects</div><div class="v">' + esc((st.subjects || []).join(', ') || '—') + '</div></div>' +
+      '<div><div class="k">Outstanding</div><div class="v">' + money(d.outstanding) + '</div></div>' +
+      '</div></div>';
+
+    // Payment grid
+    html += '<div class="card"><div class="card-head"><h2>Payments — ' + state.profileYear + '</h2>' +
+      '<div style="display:flex;gap:8px;align-items:center">' +
+      '<button class="btn secondary small" id="yrPrev">&larr;</button>' +
+      '<button class="btn secondary small" id="yrNext">&rarr;</button>' +
+      '<button class="btn small" id="pfPay">Record payment</button></div></div>' +
+      '<p class="hint">Tap a month to record a payment for it. Expected is the monthly fee; paid is what came in.</p>';
+    if (!grid.length){
+      html += '<p class="empty">No payment months yet.</p>';
+    } else {
+      html += '<div class="pay-grid">' + grid.map(function(g){
+        var cls = (g.status || 'unpaid').toLowerCase();
+        return '<button class="pay-cell ' + cls + '" data-month="' + esc(g.month) + '">' +
+          '<span class="m">' + esc(g.label || g.month) + '</span><br>' +
+          '<span class="amt">Expected ' + money(g.expected) + '<br>Paid ' + money(g.paid) + '</span><br>' +
+          pillFor(g.status) + '</button>';
+      }).join('') + '</div>';
+    }
+    html += '</div>';
+
+    // Payment history
+    html += '<div class="card"><h2>Payment history</h2>';
+    if (!payments.length){
+      html += '<p class="empty">No payments yet.</p>';
+    } else {
+      html += '<ul class="list">' + payments.map(function(p){
+        return '<li><span class="dot pay"></span><span class="grow"><strong>' + money(p.amount) + '</strong> &middot; ' + esc(p.month || '') +
+          '<br><span class="meta">' + esc(p.method || '') + ' &middot; ' + esc(prettyDate(p.paidDate)) + (p.note ? ' &middot; ' + esc(p.note) : '') + '</span></span>' +
+          '<a class="link-btn" href="/api/receipt/' + encodeURIComponent(p.id) + '" download>Receipt</a>' +
+          '<button class="link-btn" data-del-payment="' + esc(p.id) + '" style="color:var(--red)">Delete</button></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div>';
+
+    // Attendance
+    html += '<div class="card"><h2>Attendance</h2>' +
+      '<p class="hint">Overall attendance: ' + (attPct === null ? 'no records yet' : attPct + '%') + '.</p>';
+    if (!att.length){
+      html += '<p class="empty">No attendance records yet.</p>';
+    } else {
+      var recent = att.slice(-12).reverse();
+      html += '<ul class="list">' + recent.map(function(a){
+        var s = (a.status || '').toLowerCase();
+        return '<li><span class="grow">' + esc(prettyDate(a.date)) + '</span>' +
+          '<span class="pill ' + s + '">' + esc(a.status) + '</span></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div>';
+
+    // Results
+    html += '<div class="card"><div class="card-head"><h2>Results</h2>' +
+      '<button class="btn small" id="pfAddResult">+ Add result</button></div>';
+    if (!results.length){
+      html += '<p class="empty">No results yet.</p>';
+    } else {
+      html += '<div class="table-wrap"><table><thead><tr><th>Subject</th><th>Exam</th><th>Date</th><th class="num">Score</th><th></th></tr></thead><tbody>';
+      results.forEach(function(r){
+        var pctTxt = r.maxScore ? Math.round((r.score / r.maxScore) * 100) + '%' : '';
+        html += '<tr><td><strong>' + esc(r.subject) + '</strong>' + (r.comment ? '<br><span class="sub">' + esc(r.comment) + '</span>' : '') + '</td>' +
+          '<td>' + esc(r.examType || '—') + '</td>' +
+          '<td>' + esc(prettyDate(r.examDate)) + '</td>' +
+          '<td class="num">' + esc(String(r.score)) + ' / ' + esc(String(r.maxScore)) + (pctTxt ? ' (' + pctTxt + ')' : '') + '</td>' +
+          '<td><button class="link-btn" data-del-result="' + esc(r.id) + '" style="color:var(--red)">Delete</button></td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    html += '</div>';
+
+    box.innerHTML = html;
+
+    $('#pfEdit').addEventListener('click', function(){ openEditModal(st); });
+    $('#pfDelete').addEventListener('click', function(){
+      confirmModal('Delete student?', 'This will delete ' + st.name + ' and all their payments, attendance and results. This cannot be undone.', 'Delete', function(){
+        api('/students/' + encodeURIComponent(st.id), {method:'DELETE'}).then(function(){
+          toast('Student deleted.');
+          showView('students');
+        }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+      });
+    });
+    $('#yrPrev').addEventListener('click', function(){ state.profileYear--; loadProfile(); });
+    $('#yrNext').addEventListener('click', function(){ state.profileYear++; loadProfile(); });
+    $('#pfPay').addEventListener('click', function(){ openPaymentModal(st.id); });
+    box.querySelectorAll('.pay-cell').forEach(function(c){
+      c.addEventListener('click', function(){ openPaymentModal(st.id, c.getAttribute('data-month')); });
+    });
+    $('#pfAddResult').addEventListener('click', function(){ openResultModal(st); });
+    box.querySelectorAll('[data-del-payment]').forEach(function(b){
+      b.addEventListener('click', function(){
+        confirmModal('Delete payment?', 'This payment record will be removed.', 'Delete', function(){
+          api('/payments/' + encodeURIComponent(b.getAttribute('data-del-payment')), {method:'DELETE'}).then(function(){
+            toast('Payment deleted.'); loadProfile();
+          }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+        });
+      });
+    });
+    box.querySelectorAll('[data-del-result]').forEach(function(b){
+      b.addEventListener('click', function(){
+        confirmModal('Delete result?', 'This result will be removed.', 'Delete', function(){
+          api('/results/' + encodeURIComponent(b.getAttribute('data-del-result')), {method:'DELETE'}).then(function(){
+            toast('Result deleted.'); loadProfile();
+          }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+        });
+      });
+    });
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load this student. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+/* ---------- Edit student ---------- */
+function openEditModal(st){
+  loadCatalog().then(function(cat){
+    var classes = cat.classes || [], subjects = cat.subjects || [];
+    var classOpts = classes.map(function(c){
+      return '<option value="' + esc(c) + '"' + (c === st.class ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('');
+    if (!classes.length) classOpts = '<option value="' + esc(st.class || '') + '">' + esc(st.class || '—') + '</option>';
+    var subjChecks = subjects.map(function(s){
+      var on = (st.subjects || []).indexOf(s) !== -1;
+      return '<label class="check"><input type="checkbox" name="subjects" value="' + esc(s) + '"' + (on ? ' checked' : '') + '> ' + esc(s) + '</label>';
+    }).join('') || '<p class="help">No subjects in the list yet.</p>';
+    openModal('Edit student', st.name,
+      '<div class="field"><label for="edName">Full name <span class="req">*</span></label>' +
+        '<input type="text" id="edName" value="' + esc(st.name) + '"></div>' +
+      '<div class="form-row">' +
+        '<div class="field"><label for="edPhone">Phone</label><input type="tel" id="edPhone" value="' + esc(st.phone || '') + '"></div>' +
+        '<div class="field"><label for="edClass">Class</label><select id="edClass">' + classOpts + '</select></div>' +
+      '</div>' +
+      '<div class="field"><label>Subjects</label><div class="checks">' + subjChecks + '</div></div>' +
+      '<div class="form-row">' +
+        '<div class="field"><label for="edDate">Admission date</label><input type="date" id="edDate" value="' + esc(st.admissionDate || '') + '"></div>' +
+        '<div class="field"><label for="edFee">Fee per month (GH\u20B5)</label><input type="number" id="edFee" min="0" step="0.01" value="' + esc(st.feePerMonth || 0) + '"></div>' +
+      '</div>' +
+      '<div class="field"><label for="edStatus">Status</label><select id="edStatus">' +
+        '<option value="active"' + ((st.status || 'active').toLowerCase() === 'active' ? ' selected' : '') + '>Active</option>' +
+        '<option value="inactive"' + ((st.status || '').toLowerCase() === 'inactive' ? ' selected' : '') + '>Inactive</option>' +
+      '</select><p class="help">Inactive students do not show on the attendance sheet.</p></div>',
+      [
+        {label:'Cancel', kind:'secondary', onClick:closeModal},
+        {label:'Save changes', onClick:function(){
+          var name = $('#edName').value.trim();
+          if (!name){ modalError('Please type the student\'s name.'); return; }
+          var body = {
+            name: name,
+            phone: $('#edPhone').value.trim(),
+            class: $('#edClass').value,
+            subjects: $$('#modalBody input[name="subjects"]:checked').map(function(c){ return c.value; }),
+            admissionDate: $('#edDate').value,
+            feePerMonth: Number($('#edFee').value) || 0,
+            status: $('#edStatus').value
+          };
+          api('/students/' + encodeURIComponent(st.id), {method:'PATCH', body:body}).then(function(){
+            closeModal(); toast('Student updated.'); loadProfile();
+          }).catch(function(err){ modalError(err.message || 'Could not save.'); });
+        }}
+      ]);
+  });
+}
+
+/* ---------- Record payment ---------- */
+function openPaymentModal(studentId, month){
+  month = month || monthStr();
+  var bodyHtml =
+    '<div class="field"><label for="pmStudent">Student</label>' +
+      '<select id="pmStudent"><option value="">Loading students…</option></select></div>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="pmMonth">Month</label><input type="month" id="pmMonth" value="' + esc(month) + '"></div>' +
+      '<div class="field"><label for="pmAmount">Amount (GH\u20B5) <span class="req">*</span></label><input type="number" id="pmAmount" min="0" step="0.01" placeholder="0.00"></div>' +
+    '</div>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="pmMethod">Method</label><select id="pmMethod">' +
+        '<option>Cash</option><option>MoMo</option><option>Bank transfer</option></select></div>' +
+      '<div class="field"><label for="pmDate">Date paid</label><input type="date" id="pmDate" value="' + todayStr() + '"></div>' +
+    '</div>' +
+    '<div class="field"><label for="pmNote">Note (optional)</label><input type="text" id="pmNote" placeholder="e.g. Part payment"></div>';
+  openModal('Record payment', 'Add a payment for a student.', bodyHtml, [
+    {label:'Cancel', kind:'secondary', onClick:closeModal},
+    {label:'Save payment', onClick:function(){
+      var sid = $('#pmStudent').value;
+      var amount = Number($('#pmAmount').value);
+      if (!sid){ modalError('Please pick a student.'); return; }
+      if (!amount || amount <= 0){ modalError('Please type an amount more than 0.'); $('#pmAmount').focus(); return; }
+      api('/payments', {method:'POST', body:{
+        studentId: sid,
+        month: $('#pmMonth').value || monthStr(),
+        amount: amount,
+        method: $('#pmMethod').value,
+        paidDate: $('#pmDate').value || todayStr(),
+        note: $('#pmNote').value.trim()
+      }}).then(function(){
+        closeModal(); toast('Payment saved.');
+        if (state.view === 'profile') loadProfile();
+        if (state.view === 'dashboard') loadDashboard();
+        if (state.view === 'students') loadStudents();
+      }).catch(function(err){ modalError(err.message || 'Could not save the payment.'); });
+    }}
+  ]);
+  // Fill the student list (active students, first page of 100).
+  api('/students?status=active&sort=name&page=1&per_page=100&month=' + encodeURIComponent(monthStr())).then(function(d){
+    var sel = $('#pmStudent');
+    if (!sel) return;
+    var rows = d.students || [];
+    if (!rows.length){ sel.innerHTML = '<option value="">No active students yet</option>'; return; }
+    sel.innerHTML = rows.map(function(s){
+      return '<option value="' + esc(s.id) + '"' + (studentId && s.id === studentId ? ' selected' : '') + '>' +
+        esc(s.name) + ' (' + esc(s.id) + ')</option>';
+    }).join('');
+    if (!studentId && rows.length) sel.value = rows[0].id;
+  }).catch(function(){
+    var sel = $('#pmStudent');
+    if (sel) sel.innerHTML = '<option value="">Could not load students</option>';
+  });
+  setTimeout(function(){ var f = $('#pmAmount'); if (f) f.focus(); }, 50);
+}
+
+/* ---------- Add result ---------- */
+function openResultModal(st){
+  loadCatalog().then(function(cat){
+    var subjects = cat.subjects || [];
+    var opts = subjects.map(function(s){ return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
+    openModal('Add result', 'Add an exam result for ' + st.name + '.',
+      '<div class="form-row">' +
+        '<div class="field"><label for="rsSubject">Subject</label><select id="rsSubject">' + opts + '</select></div>' +
+        '<div class="field"><label for="rsType">Exam type</label><input type="text" id="rsType" placeholder="e.g. Mid-term, Final, Mock"></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+        '<div class="field"><label for="rsDate">Exam date</label><input type="date" id="rsDate" value="' + todayStr() + '"></div>' +
+        '<div class="field"><label for="rsMax">Maximum score</label><input type="number" id="rsMax" min="1" step="1" value="100"></div>' +
+      '</div>' +
+      '<div class="field"><label for="rsScore">Score <span class="req">*</span></label><input type="number" id="rsScore" min="0" step="0.01" placeholder="e.g. 78"></div>' +
+      '<div class="field"><label for="rsComment">Comment (optional)</label><input type="text" id="rsComment" placeholder="e.g. Good work"></div>',
+      [
+        {label:'Cancel', kind:'secondary', onClick:closeModal},
+        {label:'Save result', onClick:function(){
+          var score = Number($('#rsScore').value);
+          var max = Number($('#rsMax').value);
+          if (isNaN(score) || score < 0){ modalError('Please type a score of 0 or more.'); return; }
+          if (!max || max <= 0){ modalError('Please type a maximum score more than 0.'); return; }
+          api('/results', {method:'POST', body:{
+            studentId: st.id,
+            subject: $('#rsSubject').value,
+            examType: $('#rsType').value.trim(),
+            examDate: $('#rsDate').value || todayStr(),
+            score: score,
+            maxScore: max,
+            comment: $('#rsComment').value.trim()
+          }}).then(function(){
+            closeModal(); toast('Result saved.'); loadProfile();
+          }).catch(function(err){ modalError(err.message || 'Could not save the result.'); });
+        }}
+      ]);
+  });
+}
+
+/* ---------- Admissions ---------- */
+function loadAdmissions(){
+  var box = $('#admContent'), errBox = $('#admError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  api('/admissions').then(function(d){
+    var recent = d.recent || [];
+    var html = '';
+    html += '<div class="card wa-card"><h2>New admissions come through WhatsApp</h2>' +
+      '<p>Parents message the school on WhatsApp to ask about classes. Answer them there, take the student\'s details, then register the student from the Students page.</p>' +
+      '<div class="wa-num">WhatsApp: 0205226074</div>' +
+      '<a class="wa-btn" href="https://wa.me/233205226074" target="_blank" rel="noopener">Open WhatsApp &#8599;</a></div>';
+
+    html += '<div class="grid stats">' +
+      stat('Admissions this month', d.thisMonth ?? 0, '') +
+      stat('Total students', d.total ?? 0, '') +
+      '</div>';
+
+    html += '<div class="card"><h2>How to admit a student</h2>' +
+      '<ol style="margin:8px 0 0 20px;line-height:1.9;font-size:14.5px">' +
+      '<li>Open WhatsApp and read the parent\'s message.</li>' +
+      '<li>Ask for the student\'s full name, phone number, class and subjects.</li>' +
+      '<li>Go to <strong>Students</strong> and tap <strong>Register student</strong>.</li>' +
+      '<li>Type the details and save. The student gets an ID like WWC-001.</li>' +
+      '</ol></div>';
+
+    html += '<div class="card"><h2>Recent registrations</h2>';
+    if (!recent.length){
+      html += '<p class="empty">No students registered yet.</p>';
+    } else {
+      html += '<ul class="list">' + recent.map(function(r){
+        return '<li><span class="dot reg"></span><span class="grow"><strong>' + esc(r.name) + '</strong><br>' +
+          '<span class="meta">' + esc(r.id) + (r.class ? ' &middot; ' + esc(r.class) : '') + (r.phone ? ' &middot; ' + esc(r.phone) : '') + '</span></span>' +
+          '<span class="meta">' + esc(prettyDate(r.admissionDate)) + '</span>' +
+          '<button class="link-btn" data-open-student="' + esc(r.id) + '">Open</button></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div>';
+    box.innerHTML = html;
+    box.querySelectorAll('[data-open-student]').forEach(function(b){
+      b.addEventListener('click', function(){ openProfile(b.getAttribute('data-open-student')); });
+    });
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load admissions. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+/* ---------- Expenses ---------- */
+$('#expMonth').value = state.expMonth;
+$('#expMonth').addEventListener('change', function(){
+  state.expMonth = this.value || monthStr();
+  loadExpenses();
+});
+
+function loadExpenses(){
+  var box = $('#expContent'), errBox = $('#expError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  api('/expenses?month=' + encodeURIComponent(state.expMonth)).then(function(d){
+    var rows = d.expenses || [];
+    var html = '';
+    html += '<div class="grid stats">' +
+      stat('Total spent — ' + monthName(state.expMonth), money(d.total), '', true) +
+      '</div>';
+    html += '<div class="card"><div class="card-head"><h2>Expenses — ' + esc(monthName(state.expMonth)) + '</h2>' +
+      '<button class="btn" id="addExpenseBtn">+ Add expense</button></div>';
+    if (!rows.length){
+      html += '<p class="empty">No expenses this month.</p>';
+    } else {
+      html += '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th></th></tr></thead><tbody>';
+      rows.forEach(function(e){
+        html += '<tr><td>' + esc(prettyDate(e.date)) + '</td><td>' + esc(e.category) + '</td>' +
+          '<td>' + esc(e.description || '—') + '</td><td class="num">' + money(e.amount) + '</td>' +
+          '<td><button class="link-btn" data-del-expense="' + esc(e.id) + '" style="color:var(--red)">Delete</button></td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    html += '</div>';
+    box.innerHTML = html;
+    $('#addExpenseBtn').addEventListener('click', openExpenseModal);
+    box.querySelectorAll('[data-del-expense]').forEach(function(b){
+      b.addEventListener('click', function(){
+        confirmModal('Delete expense?', 'This expense will be removed.', 'Delete', function(){
+          api('/expenses/' + encodeURIComponent(b.getAttribute('data-del-expense')), {method:'DELETE'}).then(function(){
+            toast('Expense deleted.'); loadExpenses();
+          }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+        });
+      });
+    });
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load expenses. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+function openExpenseModal(){
+  openModal('Add expense', 'Record money the school spent.',
+    '<div class="form-row">' +
+      '<div class="field"><label for="exCat">Category</label><select id="exCat">' +
+        ['Salaries','Utilities','Rent','Materials','Maintenance','Other'].map(function(c){
+          return '<option value="' + c + '">' + c + '</option>';
+        }).join('') + '</select></div>' +
+      '<div class="field"><label for="exAmount">Amount (GH\u20B5) <span class="req">*</span></label><input type="number" id="exAmount" min="0" step="0.01" placeholder="0.00"></div>' +
+    '</div>' +
+    '<div class="field"><label for="exDesc">Description</label><input type="text" id="exDesc" placeholder="e.g. Teacher salary for May"></div>' +
+    '<div class="field"><label for="exDate">Date</label><input type="date" id="exDate" value="' + todayStr() + '"></div>',
+    [
+      {label:'Cancel', kind:'secondary', onClick:closeModal},
+      {label:'Save expense', onClick:function(){
+        var amount = Number($('#exAmount').value);
+        if (!amount || amount <= 0){ modalError('Please type an amount more than 0.'); $('#exAmount').focus(); return; }
+        api('/expenses', {method:'POST', body:{
+          category: $('#exCat').value,
+          description: $('#exDesc').value.trim(),
+          amount: amount,
+          date: $('#exDate').value || todayStr()
+        }}).then(function(){
+          closeModal(); toast('Expense saved.');
+          if (state.view === 'expenses') loadExpenses();
+          if (state.view === 'dashboard') loadDashboard();
+        }).catch(function(err){ modalError(err.message || 'Could not save the expense.'); });
+      }}
+    ]);
+  setTimeout(function(){ var f = $('#exAmount'); if (f) f.focus(); }, 50);
+}
+
+/* ---------- Attendance ---------- */
+$('#attDate').value = state.attDate;
+$('#attDate').addEventListener('change', function(){
+  state.attDate = this.value || todayStr();
+  state.attLoaded = false;
+  loadAttendance();
+});
+
+function loadAttendance(){
+  var box = $('#attContent'), errBox = $('#attError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading…</p>';
+  api('/attendance?date=' + encodeURIComponent(state.attDate)).then(function(d){
+    var rows = d.rows || [];
+    state.attMarks = {};
+    rows.forEach(function(r){ state.attMarks[r.studentId] = r.status || ''; });
+    state.attLoaded = true;
+    renderAttendance(rows);
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load attendance. Please try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+function renderAttendance(rows){
+  var box = $('#attContent');
+  if (!rows.length){
+    box.innerHTML = '<div class="card"><p class="empty">No active students yet. Register a student first.</p></div>';
+    return;
+  }
+  function markedCount(){
+    return Object.keys(state.attMarks).filter(function(k){ return state.attMarks[k]; }).length;
+  }
+  var html = '<div class="card">' +
+    '<div class="att-summary"><span><b id="attMarked">' + markedCount() + '</b> of ' + rows.length + ' marked</span>' +
+    '<span>Tap Present, Absent or Late for each student, then tap Save.</span></div>' +
+    '<div class="table-wrap"><table><thead><tr><th>Student</th><th>Class</th><th>Mark</th></tr></thead><tbody>';
+  rows.forEach(function(r){
+    var cur = state.attMarks[r.studentId] || '';
+    html += '<tr><td><strong>' + esc(r.name) + '</strong></td><td>' + esc(r.class || '—') + '</td><td>' +
+      '<span class="mark-group" data-student="' + esc(r.studentId) + '">' +
+      '<button class="mark-btn' + (cur === 'present' ? ' on-present' : '') + '" data-mark="present">Present</button>' +
+      '<button class="mark-btn' + (cur === 'absent' ? ' on-absent' : '') + '" data-mark="absent">Absent</button>' +
+      '<button class="mark-btn' + (cur === 'late' ? ' on-late' : '') + '" data-mark="late">Late</button>' +
+      '</span></td></tr>';
+  });
+  html += '</tbody></table></div>' +
+    '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap">' +
+    '<button class="btn secondary" id="attAllPresent">Mark all present</button>' +
+    '<button class="btn" id="attSave">Save attendance</button></div></div>';
+  box.innerHTML = html;
+
+  box.querySelectorAll('.mark-group').forEach(function(g){
+    g.addEventListener('click', function(e){
+      var btn = e.target.closest('.mark-btn');
+      if (!btn) return;
+      var sid = g.getAttribute('data-student');
+      state.attMarks[sid] = btn.getAttribute('data-mark');
+      g.querySelectorAll('.mark-btn').forEach(function(b){
+        b.classList.remove('on-present','on-absent','on-late');
+      });
+      btn.classList.add('on-' + btn.getAttribute('data-mark'));
+      var m = $('#attMarked');
+      if (m) m.textContent = markedCount();
+    });
+  });
+  $('#attAllPresent').addEventListener('click', function(){
+    rows.forEach(function(r){ state.attMarks[r.studentId] = 'present'; });
+    renderAttendance(rows);
+  });
+  $('#attSave').addEventListener('click', function(){
+    // Only send students the headmaster actually marked. Unmarked students
+    // stay unmarked — they must never be recorded as absent by accident.
+    var records = rows.filter(function(r){ return !!state.attMarks[r.studentId]; }).map(function(r){
+      return {studentId: r.studentId, status: state.attMarks[r.studentId]};
+    });
+    if (!records.length) { toast('Mark at least one student first.', true); return; }
+    var btn = $('#attSave');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    api('/attendance', {method:'POST', body:{date: state.attDate, records: records}}).then(function(){
+      toast('Attendance saved for ' + prettyDate(state.attDate) + '.');
+      loadAttendance();
+    }).catch(function(err){
+      toast(err.message || 'Could not save attendance.', true);
+      btn.disabled = false; btn.textContent = 'Save attendance';
+    });
+  });
+}
+
+/* ---------- Init ---------- */
+loadCatalog();
+loadDashboard();
+})();

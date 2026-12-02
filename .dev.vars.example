@@ -1,0 +1,5 @@
+# Local dev secrets — copy to .dev.vars and fill in real values. NEVER commit .dev.vars.
+# ADMIN_PASSWORD is the admin password Red gave (do not write the value here).
+# SESSION_SECRET is a long random string used to sign session cookies.
+ADMIN_PASSWORD=
+SESSION_SECRET=

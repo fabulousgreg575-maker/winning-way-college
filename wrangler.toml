@@ -1,0 +1,13 @@
+name = "winning-way-college"
+compatibility_date = "2026-12-02"
+pages_build_output_dir = "."
+
+# D1 database binding. The database_id below is a placeholder: create the D1
+# database first (see README.md), then replace it with the real ID, or bind
+# the database in the Cloudflare dashboard (dashboard bindings win for the
+# deployed project). For local dev, `wrangler pages dev` creates a local D1
+# from the migrations folder automatically.
+[[d1_databases]]
+binding = "DB"
+database_name = "winning-way-college-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
