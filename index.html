@@ -628,6 +628,12 @@
       @media (prefers-color-scheme: dark) { .visit h2, .visit h3.big { color: var(--ink); } }
       .visit p { margin-top: 14px; color: var(--ink-soft); max-width: 460px; }
       .visit .text-link { color: var(--label-green); margin-top: 10px; }
+      /* Real photo of the school entrance, in the Venue card */
+      .venue-photo { margin-top: 24px; }
+      .venue-frame { display: block; overflow: hidden; border-radius: 12px; border: 1px solid var(--glass-card-border); box-shadow: 0 14px 30px rgba(23, 52, 35, 0.12); }
+      .venue-frame img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: 32% 45%; transform: scale(1.07); transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1); }
+      .venue-photo:hover .venue-frame img { transform: scale(1.13); }
+      .venue-photo figcaption { margin-top: 10px; font-size: 14px; line-height: 1.5; color: var(--ink-soft); }
       /* ---------- Enrol band: frosted-glass panel on solid green ---------- */
       .enrol { background: var(--green); color: var(--white); padding: 76px 0 84px; text-align: center; }
       @media (min-width: 900px) { .enrol { padding: 100px 0 110px; } }
@@ -811,6 +817,8 @@
         html.anim .prog-media.in .prog-photo { animation: none; }
         .prog-media .prog-photo { transition: none; }
         .prog-media:hover .prog-photo { transform: none !important; }
+        .venue-frame img { transition: none; }
+        .venue-photo:hover .venue-frame img { transform: scale(1.07); }
         .prog-panel:hover, .visit-col:hover { transform: none; }
         html.anim .prog-media .prog-photo { transform: none; }
         html.anim .slide-l, html.anim .slide-r, html.anim .reveal-up {
@@ -1103,6 +1111,10 @@
               <h3 class="big">Aflao RC Basic School</h3>
               <p>Aflao RC Basic School (Ghana School), diagonally opposite Ketu South Municipal Hospital, Aflao.</p>
               <a class="text-link" href="https://www.google.com/maps/dir/?api=1&amp;destination=Aflao+RC+Basic+School,+Aflao,+Ghana" target="_blank" rel="noopener">Get directions</a>
+              <figure class="venue-photo">
+                <span class="venue-frame"><img src="assets/venue-rc-school.webp" alt="The entrance of Aflao R.C. Basic School in Aflao — the school sign and blue gate" width="1600" height="901" loading="lazy" decoding="async" onerror="this.closest('.venue-photo').remove()" /></span>
+                <figcaption>The entrance of Aflao R.C. Basic School, where classes hold.</figcaption>
+              </figure>
             </div>
           </div>
         </div>
