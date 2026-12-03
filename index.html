@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Winning Way College, Aflao — vacation and remedial classes for SHS graduates, continuing students and JHS graduates. Classes 4:00 PM – 7:00 PM at Aflao RC Basic School." />
-    <link rel="icon" href="data:," />
+    <link rel="icon" type="image/png" href="assets/logo-mark.png" />
     <title>Winning Way College — Aflao | Vacation &amp; Remedial Classes</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -161,12 +161,23 @@
       .mast-nav a:hover { color: var(--gold-light); }
       .wordmark {
         display: flex;
-        flex-direction: column;
+        flex-direction: row;
         align-items: center;
-        justify-content: center;
+        gap: 13px;
         text-decoration: none;
         padding: 10px 16px;
         text-align: center;
+      }
+      .wordmark .mark {
+        height: 48px;
+        width: auto;
+        display: block;
+      }
+      .wordmark-text {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
       }
       .wordmark .name {
         font-family: "Fraunces", Georgia, serif;
@@ -313,6 +324,35 @@
         .hero-glass .hg-item { min-width: 0; flex: 1 1 33%; padding: 2px 8px; }
         .hero-glass .hg-value { font-size: 15px; }
         .hero-glass .hg-label { letter-spacing: 0.12em; font-size: 9.5px; }
+      }
+      /* Crest centred on the hero photo, soft frosted blur beneath it */
+      .hero-logo {
+        position: absolute;
+        left: 50%;
+        top: 42%;
+        transform: translate(-50%, -50%);
+        z-index: 2;
+        padding: 22px 30px;
+        background: rgba(241, 238, 228, 0.30);
+        -webkit-backdrop-filter: blur(14px) saturate(140%);
+        backdrop-filter: blur(14px) saturate(140%);
+        border: 1px solid rgba(255, 255, 255, 0.5);
+        border-radius: 28px;
+        box-shadow: 0 24px 60px rgba(7, 36, 22, 0.35);
+        animation: logo-in 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both;
+      }
+      .hero-logo img {
+        display: block;
+        height: 190px;
+        width: auto;
+      }
+      @keyframes logo-in {
+        from { opacity: 0; transform: translate(-50%, -50%) scale(0.92); }
+        to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      }
+      @media (max-width: 640px) {
+        .hero-logo { padding: 14px 18px; top: 40%; }
+        .hero-logo img { height: 128px; }
       }
       .hero-band {
         background: var(--green);
@@ -987,8 +1027,11 @@
           <a href="#visit">Find Us</a>
         </nav>
         <a class="wordmark" href="#top" aria-label="Winning Way College, Aflao — home">
-          <span class="name">Winning Way</span>
-          <span class="sub">College · Aflao</span>
+          <img class="mark" src="assets/logo-mark.png" alt="Winning Way College crest" />
+          <span class="wordmark-text">
+            <span class="name">Winning Way</span>
+            <span class="sub">College · Aflao</span>
+          </span>
         </a>
         <div class="mast-enrol">
           <a href="#enrol">Enrol</a>
@@ -1000,6 +1043,9 @@
       <!-- Hero: photo with a frosted-glass info bar — the headline sits on the solid band below -->
       <div class="hero-media">
         <img class="hero-photo" src="assets/hero.jpg" alt="Students in casual clothes studying together outside, smiling over their books and notes" />
+        <div class="hero-logo">
+          <img src="assets/logo-mark.png" alt="Winning Way College crest — WWC" />
+        </div>
         <div class="hero-glass" aria-label="Class time, venue and exam seasons">
           <div class="hg-item">
             <span class="hg-label">Class Time</span>
