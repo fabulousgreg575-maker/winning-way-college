@@ -225,6 +225,7 @@ var state = {
   stu: {search:'', cls:'', status:'', payment:'all', sort:'name', month:monthStr(), page:1, type:'', typeCounts:null, rows:[], total:0, totalPages:1, view:'cards'},
   profileId: null,
   profileYear: new Date().getFullYear(),
+  tt: {entries: [], setup: true, file: null},
   expMonth: monthStr(),
   attDate: todayStr(),
   attMarks: {},      // studentId -> status
@@ -249,7 +250,7 @@ scrim.addEventListener('click', function(){
 
 var TITLES = {
   dashboard:'Dashboard', students:'Students', profile:'Student',
-  admissions:'Admissions', expenses:'Expenses', attendance:'Attendance'
+  admissions:'Admissions', timetable:'Timetable', expenses:'Expenses', attendance:'Attendance'
 };
 function showView(name){
   state.view = name;
@@ -265,6 +266,7 @@ function showView(name){
   if (name === 'dashboard') loadDashboard();
   if (name === 'students') loadStudents();
   if (name === 'admissions') loadAdmissions();
+  if (name === 'timetable') loadTimetable();
   if (name === 'expenses') loadExpenses();
   if (name === 'attendance') loadAttendance();
 }
@@ -1737,6 +1739,250 @@ function loadAdmissions(){
     errBox.innerHTML = '<div class="page-error">Could not load admissions — check your connection and try again.</div>';
     box.innerHTML = '';
   });
+}
+
+/* ---------- Timetable ---------- */
+/* The week's class slots. Starts EMPTY — the headmaster adds each class.
+   Days Monday–Saturday, classes 4:00–7:00 PM. Nothing is invented here. */
+var TT_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function fmtTime(hhmm){
+  var parts = String(hhmm || '').split(':');
+  var h = Number(parts[0]), m = parts[1] || '00';
+  if (!isFinite(h)) return hhmm;
+  var ap = h >= 12 ? 'PM' : 'AM';
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  return h12 + ':' + m + ' ' + ap;
+}
+function ttProgrammeOptions(selected){
+  return STUDENT_TYPES.map(function(t){
+    return '<option value="' + esc(t.label) + '"' + (selected === t.label ? ' selected' : '') + '>' + t.label + '</option>';
+  }).join('');
+}
+function loadTimetable(){
+  var box = $('#ttContent'), errBox = $('#ttError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading timetable…</p>';
+  api('/timetable').then(function(d){
+    state.tt.entries = d.entries || [];
+    state.tt.setup = d.setup !== false;
+    return api('/timetable/file').catch(function(){ return {file: null, setup: state.tt.setup}; });
+  }).then(function(f){
+    state.tt.file = (f && f.file) || null;
+    if (f && f.setup === false) state.tt.setup = false;
+    renderTimetable();
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load the timetable — check your connection and try again.</div>';
+    box.innerHTML = '';
+  });
+}
+function renderTimetable(){
+  var box = $('#ttContent'), errBox = $('#ttError');
+  var addBtn = $('#addTimetableBtn');
+  errBox.innerHTML = '';
+  if (!state.tt.setup){
+    if (addBtn) addBtn.disabled = true;
+    box.innerHTML = '<div class="card"><h2>The timetable isn\'t set up yet</h2>' +
+      '<p>The database update for the timetable still needs to be run. Ask Muse to apply it, then come back here to add the classes.</p></div>';
+    return;
+  }
+  if (addBtn) addBtn.disabled = false;
+  var entries = state.tt.entries;
+  var file = state.tt.file;
+  var html = '';
+  /* Softcopy card first: a photo or PDF of the printed timetable. */
+  html += '<div class="card"><div class="card-head"><h2>Timetable softcopy</h2></div>' +
+    '<p class="hint">A photo or PDF of the printed timetable. It shows on the website, above the classes you type in. Uploading a new one replaces the old one.</p>';
+  if (file){
+    html += '<p style="font-size:14.5px">Softcopy: ' + (file.kind === 'pdf' ? 'a PDF' : 'a photo') +
+      (file.uploadedAt ? ' &middot; uploaded ' + esc(String(file.uploadedAt).slice(0, 10)) : '') + '</p>';
+    if (file.kind === 'image'){
+      html += '<img src="data:' + esc(file.mime) + ';base64,' + file.data + '" alt="Timetable softcopy" style="max-width:260px;border-radius:11px;border:1px solid rgba(15,42,68,.14);margin-top:8px" onerror="this.style.display=\'none\'">';
+    }
+  } else {
+    html += '<p class="empty">No softcopy uploaded yet.</p>';
+  }
+  html += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">' +
+    '<button class="btn secondary" id="ttUploadBtn">Upload timetable</button>' +
+    (file ? '<button class="btn secondary" id="ttRemoveBtn">Remove softcopy</button>' : '') +
+    '</div><input type="file" id="ttFileInput" accept="image/jpeg,image/png,application/pdf" hidden></div>';
+  if (!entries.length){
+    html += '<div class="card"><h2>No classes on the timetable yet</h2>' +
+      '<p>Tap <strong>Add class</strong> to put the first one in. Classes run 4:00 PM – 7:00 PM, Monday to Saturday.</p></div>';
+    box.innerHTML = html;
+    wireTimetableFileButtons();
+    return;
+  }
+  TT_DAYS.forEach(function(day){
+    var dayRows = entries.filter(function(e){ return e.day === day; });
+    if (!dayRows.length) return;
+    html += '<div class="card"><div class="card-head"><h2>' + day + '</h2></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Time</th><th>Programme</th><th>Subject</th><th>Teacher</th><th></th></tr></thead><tbody>';
+    dayRows.forEach(function(e){
+      html += '<tr><td><strong>' + esc(fmtTime(e.startTime)) + ' – ' + esc(fmtTime(e.endTime)) + '</strong></td>' +
+        '<td>' + esc(e.programme) + '</td>' +
+        '<td>' + esc(e.subject) + '</td>' +
+        '<td>' + esc(e.teacher || '—') + '</td>' +
+        '<td style="white-space:nowrap"><button class="link-btn" data-edit-tt="' + esc(e.id) + '">Edit</button> ' +
+        '<button class="link-btn" data-del-tt="' + esc(e.id) + '" style="color:var(--red)">Delete</button></td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+  });
+  box.innerHTML = html;
+  wireTimetableFileButtons();
+  box.querySelectorAll('[data-edit-tt]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var entry = null;
+      state.tt.entries.forEach(function(e){ if (String(e.id) === b.getAttribute('data-edit-tt')) entry = e; });
+      if (entry) openTimetableModal(entry);
+    });
+  });
+  box.querySelectorAll('[data-del-tt]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var entry = null;
+      state.tt.entries.forEach(function(e){ if (String(e.id) === b.getAttribute('data-del-tt')) entry = e; });
+      var label = entry ? (entry.day + ' ' + fmtTime(entry.startTime) + ' — ' + entry.subject) : 'this class';
+      confirmModal('Delete class?', 'This will remove ' + label + ' from the timetable.', 'Delete', function(){
+        api('/timetable/' + encodeURIComponent(b.getAttribute('data-del-tt')), {method:'DELETE'}).then(function(){
+          toast('Class deleted.'); loadTimetable();
+        }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+      });
+    });
+  });
+}
+function wireTimetableFileButtons(){
+  var upBtn = $('#ttUploadBtn');
+  var fileInput = $('#ttFileInput');
+  if (upBtn && fileInput){
+    upBtn.addEventListener('click', function(){ fileInput.click(); });
+    fileInput.addEventListener('change', function(){ handleTimetableFilePicked(fileInput); });
+  }
+  var rmBtn = $('#ttRemoveBtn');
+  if (rmBtn){
+    rmBtn.addEventListener('click', function(){
+      confirmModal('Remove softcopy?', 'The photo or PDF of the timetable will be taken off the website.', 'Remove', function(){
+        api('/timetable/file', {method:'DELETE'}).then(function(){
+          toast('Softcopy removed.'); loadTimetable();
+        }).catch(function(err){ toast(err.message || 'Could not remove it.', true); });
+      });
+    });
+  }
+}
+function ttFileToBase64(blob){
+  return new Promise(function(resolve, reject){
+    var reader = new FileReader();
+    reader.onload = function(){ resolve(String(reader.result || '')); };
+    reader.onerror = function(){ reject(new Error('Could not read that file.')); };
+    reader.readAsDataURL(blob);
+  });
+}
+/* Photos are shrunk in the browser before sending: longest side 1200px,
+   JPEG quality 80 — a phone photo of the printed timetable comes down to
+   well under the 400 KB limit. PDFs cannot be shrunk, so they are checked
+   as they are. */
+function shrinkTimetableImage(file){
+  return new Promise(function(resolve, reject){
+    var img = new Image();
+    var url = URL.createObjectURL(file);
+    img.onload = function(){
+      URL.revokeObjectURL(url);
+      var w = img.naturalWidth, h = img.naturalHeight;
+      var scale = Math.min(1, 1200 / Math.max(w, h));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(function(blob){
+        if (!blob) reject(new Error('Could not read that photo.'));
+        else resolve(blob);
+      }, 'image/jpeg', 0.8);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('That file is not a photo the browser can read.')); };
+    img.src = url;
+  });
+}
+function handleTimetableFilePicked(input){
+  var file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  var isPdf = file.type === 'application/pdf';
+  var isImg = file.type === 'image/jpeg' || file.type === 'image/png';
+  if (!isPdf && !isImg){
+    toast('That file is not a photo or a PDF. Please choose a JPG, PNG or PDF.', true);
+    return;
+  }
+  var send = function(blob, mime, kind){
+    if (blob.size > 400 * 1024){
+      toast('That file is still too big after shrinking (over 400 KB). Please use a smaller photo or a smaller PDF.', true);
+      return;
+    }
+    ttFileToBase64(blob).then(function(dataUrl){
+      var b64 = String(dataUrl).split(',')[1] || '';
+      return api('/timetable/file', {method:'POST', body:{kind: kind, mime: mime, data: b64}});
+    }).then(function(){
+      toast('Timetable softcopy saved. It now shows on the website.');
+      loadTimetable();
+    }).catch(function(err){ toast(err.message || 'Could not save the softcopy.', true); });
+  };
+  if (isPdf){
+    if (file.size > 400 * 1024){
+      toast('That PDF is over 400 KB. Please use a smaller PDF.', true);
+      return;
+    }
+    send(file, 'application/pdf', 'pdf');
+  } else {
+    toast('Shrinking the photo…');
+    shrinkTimetableImage(file).then(function(blob){
+      send(blob, 'image/jpeg', 'image');
+    }).catch(function(err){ toast(err.message || 'Could not read that photo.', true); });
+  }
+}
+$('#addTimetableBtn').addEventListener('click', function(){ openTimetableModal(null); });
+function openTimetableModal(entry){
+  var isEdit = !!entry;
+  openModal(isEdit ? 'Edit class' : 'Add class', isEdit ? 'Change this class on the timetable.' : 'Add one class to the timetable. Classes run 4:00 PM – 7:00 PM.',
+    '<div class="form-row">' +
+      '<div class="field"><label for="ttDay">Day <span class="req">*</span></label><select id="ttDay">' +
+        TT_DAYS.map(function(d){
+          return '<option value="' + d + '"' + (entry && entry.day === d ? ' selected' : '') + '>' + d + '</option>';
+        }).join('') + '</select></div>' +
+      '<div class="field"><label for="ttProgramme">Programme <span class="req">*</span></label><select id="ttProgramme">' +
+        ttProgrammeOptions(entry ? entry.programme : '') + '</select></div>' +
+    '</div>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="ttStart">Start time <span class="req">*</span></label><input type="time" id="ttStart" value="' + (entry ? esc(entry.startTime) : '16:00') + '"></div>' +
+      '<div class="field"><label for="ttEnd">End time <span class="req">*</span></label><input type="time" id="ttEnd" value="' + (entry ? esc(entry.endTime) : '19:00') + '"></div>' +
+    '</div>' +
+    '<div class="field"><label for="ttSubject">Subject <span class="req">*</span></label><input type="text" id="ttSubject" placeholder="e.g. Mathematics" value="' + (entry ? esc(entry.subject) : '') + '"></div>' +
+    '<div class="field"><label for="ttTeacher">Teacher</label><input type="text" id="ttTeacher" placeholder="Leave blank if not set yet" value="' + (entry ? esc(entry.teacher || '') : '') + '"><p class="help">Optional — leave it blank if no teacher is set for this class yet.</p></div>',
+    [
+      {label:'Cancel', kind:'secondary', onClick:closeModal},
+      {label: isEdit ? 'Save changes' : 'Add class', onClick:function(){
+        var start = $('#ttStart').value, end = $('#ttEnd').value;
+        var subject = $('#ttSubject').value.trim();
+        if (!start){ modalError('Pick a start time.'); return; }
+        if (!end){ modalError('Pick an end time.'); return; }
+        if (end <= start){ modalError('The end time must be after the start time.'); return; }
+        if (!subject){ modalError('Enter the subject.'); $('#ttSubject').focus(); return; }
+        var body = {
+          day: $('#ttDay').value,
+          startTime: start,
+          endTime: end,
+          programme: $('#ttProgramme').value,
+          subject: subject,
+          teacher: $('#ttTeacher').value.trim()
+        };
+        var req = isEdit
+          ? api('/timetable/' + encodeURIComponent(entry.id), {method:'PATCH', body: body})
+          : api('/timetable', {method:'POST', body: body});
+        req.then(function(){
+          closeModal();
+          toast(isEdit ? 'Class updated.' : 'Class added to the timetable.');
+          if (state.view === 'timetable') loadTimetable();
+        }).catch(function(err){ modalError(err.message || 'Could not save the class.'); });
+      }}
+    ]);
+  setTimeout(function(){ var f = $('#ttSubject'); if (f) f.focus(); }, 50);
 }
 
 /* ---------- Expenses ---------- */

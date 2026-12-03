@@ -301,6 +301,7 @@ h3{font-size:15px}
 .field input[type="number"],
 .field input[type="date"],
 .field input[type="month"],
+.field input[type="time"],
 .field select,
 .field textarea{
   width:100%;padding:11px 12px;

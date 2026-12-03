@@ -553,6 +553,55 @@
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 22px var(--glow-gold-soft), 0 12px 26px rgba(40, 5, 12, 0.35);
       }
 
+      /* ---------- Timetable ---------- */
+      .timetable { background: var(--cream); padding: 84px 0 96px; }
+      @media (min-width: 900px) { .timetable { padding: 110px 0 120px; } }
+      .timetable .caps { color: var(--accent-deep); }
+      @media (prefers-color-scheme: dark) { .timetable .caps { color: var(--accent); } }
+      .timetable h2 { font-size: clamp(30px, 4.4vw, 48px); color: var(--green); margin-top: 14px; max-width: 700px; }
+      @media (prefers-color-scheme: dark) { .timetable h2 { color: var(--ink); } }
+      .timetable .lede { margin-top: 16px; color: var(--ink-soft); max-width: 620px; font-size: 17.5px; }
+      .tt-days { margin-top: 48px; display: grid; gap: 20px; }
+      @media (min-width: 900px) { .tt-days { grid-template-columns: 1fr 1fr; gap: 24px; } }
+      .tt-day {
+        background: var(--white);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 26px 26px 10px;
+        box-shadow: 0 10px 28px rgba(23, 52, 35, 0.08);
+      }
+      .tt-day h3 {
+        font-family: "Fraunces", Georgia, serif;
+        font-weight: 600;
+        font-size: 23px;
+        color: var(--green);
+        margin: 0 0 6px;
+      }
+      .tt-row {
+        display: grid;
+        grid-template-columns: 118px 1fr;
+        gap: 6px 16px;
+        padding: 14px 0;
+        border-top: 1px solid var(--line);
+        align-items: baseline;
+      }
+      .tt-time { font-weight: 700; font-size: 15px; color: var(--accent-deep); }
+      .tt-subject { font-weight: 700; font-size: 16.5px; color: var(--ink); }
+      .tt-meta { grid-column: 2; font-size: 14.5px; color: var(--ink-soft); }
+      .tt-empty { margin-top: 32px; max-width: 620px; }
+      .tt-empty p { color: var(--ink-soft); font-size: 17.5px; }
+      .tt-empty .text-link { margin-top: 18px; }
+      .tt-softcopy { margin-top: 40px; }
+      .tt-softcopy img {
+        width: 100%;
+        max-width: 760px;
+        display: block;
+        border: 1px solid var(--line);
+        border-radius: 22px;
+        box-shadow: 0 18px 40px rgba(23, 52, 35, 0.12);
+      }
+      .tt-softcopy .btn { margin-top: 4px; }
+
       /* ---------- Exam seasons timeline ---------- */
       .exams { background: var(--cream); padding: 84px 0 96px; }
       @media (min-width: 900px) { .exams { padding: 120px 0 130px; } }
@@ -933,6 +982,7 @@
       <div class="masthead">
         <nav class="mast-nav" aria-label="Main">
           <a href="#programmes">Programmes</a>
+          <a href="#timetable">Timetable</a>
           <a href="#exams">Exams</a>
           <a href="#visit">Find Us</a>
         </nav>
@@ -1078,6 +1128,15 @@
         </div>
       </section>
 
+      <!-- Timetable -->
+      <section class="timetable" id="timetable">
+        <div class="wrap">
+          <p class="caps">Timetable</p>
+          <h2 class="reveal-up">When each class holds.</h2>
+          <div id="ttPublic"><p class="lede">Loading the timetable…</p></div>
+        </div>
+      </section>
+
       <!-- Exam seasons -->
       <section class="exams" id="exams">
         <div class="wrap">
@@ -1192,6 +1251,7 @@
               <li><a href="tel:+233244653758">Call — 0244 653 758</a></li>
               <li><a href="https://wa.me/233244653758" target="_blank" rel="noopener">WhatsApp — 0244 653 758</a></li>
               <li><a href="#programmes">Programmes</a></li>
+              <li><a href="#timetable">Timetable</a></li>
               <li><a href="#enrol">Enrol</a></li>
             </ul>
           </div>
@@ -1234,6 +1294,70 @@
         targets.forEach(function (el) { io.observe(el); });
       })();
 
+    </script>
+
+    <script>
+      // Timetable: read the week's classes and the softcopy (photo or PDF)
+      // from the public API. The softcopy shows first, then the classes
+      // typed in one by one. If there is nothing yet, or the API cannot be
+      // reached, show the same plain empty state — never an error dump, and
+      // a softcopy that fails to load hides itself.
+      (function () {
+        var box = document.getElementById('ttPublic');
+        if (!box) return;
+        var DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+        function esc(s){
+          return String(s == null ? '' : s).replace(/[&<>"']/g, function (c){
+            return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+          });
+        }
+        function fmtTime(hhmm){
+          var parts = String(hhmm || '').split(':');
+          var h = Number(parts[0]), m = parts[1] || '00';
+          if (!isFinite(h)) return hhmm;
+          var ap = h >= 12 ? 'PM' : 'AM';
+          var h12 = h % 12; if (h12 === 0) h12 = 12;
+          return h12 + ':' + m + ' ' + ap;
+        }
+        function emptyState(){
+          box.innerHTML = '<div class="tt-empty"><p>Classes run 4:00 PM – 7:00 PM. The full weekly timetable will be posted here.</p>' +
+            '<a class="text-link" href="https://wa.me/233244653758?text=Hello%20Winning%20Way%20College%2C%20I%20want%20to%20ask%20about%20the%20timetable." target="_blank" rel="noopener">Ask on WhatsApp</a></div>';
+        }
+        function softcopyHtml(file){
+          if (!file || !file.data) return '';
+          var src = 'data:' + file.mime + ';base64,' + file.data;
+          if (file.kind === 'pdf'){
+            return '<div class="tt-softcopy"><a class="btn btn-solid" href="' + esc(src) + '" download="Winning-Way-Timetable.pdf">Download the timetable (PDF)</a></div>';
+          }
+          return '<figure class="tt-softcopy"><img src="' + esc(src) + '" alt="Timetable" loading="lazy" onerror="this.closest(\'.tt-softcopy\').style.display=\'none\'"></figure>';
+        }
+        Promise.all([
+          fetch('/api/timetable').then(function (r){ return r.json(); }).catch(function (){ return {entries: []}; }),
+          fetch('/api/timetable/file').then(function (r){ return r.json(); }).catch(function (){ return {file: null}; })
+        ]).then(function (results){
+          var entries = (results[0] && results[0].entries) || [];
+          var file = (results[1] && results[1].file) || null;
+          if (!entries.length && !file){ emptyState(); return; }
+          var html = softcopyHtml(file);
+          if (entries.length){
+            html += '<div class="tt-days">';
+            DAYS.forEach(function (day){
+              var rows = entries.filter(function (e){ return e.day === day; });
+              if (!rows.length) return;
+              html += '<div class="tt-day"><h3>' + day + '</h3>';
+              rows.forEach(function (e){
+                var meta = esc(e.programme) + (e.teacher ? ' &middot; ' + esc(e.teacher) : '');
+                html += '<div class="tt-row"><span class="tt-time">' + esc(fmtTime(e.startTime)) + ' – ' + esc(fmtTime(e.endTime)) + '</span>' +
+                  '<span class="tt-subject">' + esc(e.subject) + '</span>' +
+                  '<span class="tt-meta">' + meta + '</span></div>';
+              });
+              html += '</div>';
+            });
+            html += '</div>';
+          }
+          box.innerHTML = html;
+        }).catch(function(){ emptyState(); });
+      })();
     </script>
   </body>
 </html>

@@ -32,6 +32,8 @@ const DEFAULT_SUBJECTS = [
 ];
 const PAYMENT_METHODS = ['Cash', 'MoMo', 'Bank transfer'];
 const STUDENT_TYPES = ['pre-shs', 'shs1', 'shs2-3', 'remedial'];
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAY_ORDER = { Monday: 0, Tuesday: 1, Wednesday: 2, Thursday: 3, Friday: 4, Saturday: 5 };
 const STUDENT_TYPE_LABELS = {
   'pre-shs': 'Pre-SHS',
   'shs1': 'SHS 1',
@@ -456,6 +458,166 @@ async function handleImportStudents(request, env) {
     });
   }
   return json({ added, skipped });
+}
+// ---------- timetable ----------
+// One row per class slot. The timetable starts EMPTY — the headmaster
+// fills it in from SchoolOS. The public website reads it without a login,
+// so GET /api/timetable is public; adding, editing and deleting need a
+// session. Until migration 0003 is applied, the table does not exist:
+// the public read then answers with an empty list (the website shows its
+// empty state) and the admin calls answer with a plain "not set up yet"
+// instead of crashing.
+function isTime(s) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(s || ''));
+}
+function timetableRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    day: row.day,
+    startTime: row.start_time,
+    endTime: row.end_time,
+    programme: row.programme,
+    subject: row.subject,
+    teacher: row.teacher || '',
+    createdAt: row.created_at,
+  };
+}
+function sortTimetable(rows) {
+  return rows.sort((a, b) => {
+    const d = (DAY_ORDER[a.day] ?? 99) - (DAY_ORDER[b.day] ?? 99);
+    if (d !== 0) return d;
+    return String(a.startTime).localeCompare(String(b.startTime));
+  });
+}
+async function handleGetTimetable(env) {
+  try {
+    const res = await env.DB.prepare('SELECT * FROM timetable').all();
+    return json({ entries: sortTimetable((res.results || []).map(timetableRow)), setup: true });
+  } catch (e) {
+    return json({ entries: [], setup: false });
+  }
+}
+function validateTimetableBody(body) {
+  const day = String(body.day || '').trim();
+  const startTime = String(body.startTime || '').trim();
+  const endTime = String(body.endTime || '').trim();
+  const programme = String(body.programme || '').trim();
+  const subject = String(body.subject || '').trim();
+  const teacher = String(body.teacher || '').trim();
+  if (!DAYS.includes(day)) return { error: 'Choose a day, Monday to Saturday.' };
+  if (!isTime(startTime)) return { error: 'Enter a valid start time.' };
+  if (!isTime(endTime)) return { error: 'Enter a valid end time.' };
+  if (endTime <= startTime) return { error: 'The end time must be after the start time.' };
+  if (!programme) return { error: 'Choose a programme.' };
+  if (!subject) return { error: 'Enter the subject.' };
+  return { day, startTime, endTime, programme, subject, teacher };
+}
+function timetableNotSetup() {
+  return err(500, 'The timetable is not set up yet — the database update still needs to be run.');
+}
+async function handleCreateTimetable(request, env) {
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const v = validateTimetableBody(body);
+  if (v.error) return err(400, v.error);
+  try {
+    const res = await env.DB.prepare(
+      'INSERT INTO timetable (day, start_time, end_time, programme, subject, teacher) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(v.day, v.startTime, v.endTime, v.programme, v.subject, v.teacher).run();
+    const lastId = res.meta && res.meta.last_row_id != null ? res.meta.last_row_id : null;
+    const row = lastId != null
+      ? await env.DB.prepare('SELECT * FROM timetable WHERE id = ?').bind(lastId).first()
+      : await env.DB.prepare('SELECT * FROM timetable ORDER BY id DESC LIMIT 1').first();
+    return json({ entry: timetableRow(row) }, 201);
+  } catch (e) {
+    return timetableNotSetup();
+  }
+}
+async function handleUpdateTimetable(request, env, id) {
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const v = validateTimetableBody(body);
+  if (v.error) return err(400, v.error);
+  try {
+    const existing = await env.DB.prepare('SELECT * FROM timetable WHERE id = ?').bind(Number(id)).first();
+    if (!existing) return err(404, 'That class is not on the timetable.');
+    await env.DB.prepare(
+      'UPDATE timetable SET day = ?, start_time = ?, end_time = ?, programme = ?, subject = ?, teacher = ? WHERE id = ?',
+    ).bind(v.day, v.startTime, v.endTime, v.programme, v.subject, v.teacher, Number(id)).run();
+    const row = await env.DB.prepare('SELECT * FROM timetable WHERE id = ?').bind(Number(id)).first();
+    return json({ entry: timetableRow(row) });
+  } catch (e) {
+    return timetableNotSetup();
+  }
+}
+async function handleDeleteTimetable(env, id) {
+  try {
+    const existing = await env.DB.prepare('SELECT * FROM timetable WHERE id = ?').bind(Number(id)).first();
+    if (!existing) return err(404, 'That class is not on the timetable.');
+    await env.DB.prepare('DELETE FROM timetable WHERE id = ?').bind(Number(id)).run();
+    return json({ ok: true });
+  } catch (e) {
+    return timetableNotSetup();
+  }
+}
+// ---------- timetable softcopy ----------
+// A photo or PDF of the printed timetable, stored as base64 text in D1.
+// Only ever one softcopy (id = 1): uploading a new one replaces the old.
+// Photos are shrunk in the browser before sending (max 1200px, JPEG 80)
+// and anything over 400 KB is refused here too, so the row stays small.
+// GET is public (the website shows it); upload and delete need a session.
+var TT_FILE_MAX_BYTES = 400 * 1024;
+function timetableFileRow(row) {
+  if (!row) return null;
+  return { kind: row.kind, mime: row.mime, data: row.data, uploadedAt: row.uploaded_at };
+}
+async function handleGetTimetableFile(env) {
+  try {
+    const row = await env.DB.prepare('SELECT * FROM timetable_files WHERE id = 1').first();
+    return json({ file: timetableFileRow(row), setup: true });
+  } catch (e) {
+    return json({ file: null, setup: false });
+  }
+}
+function base64Bytes(b64) {
+  var s = String(b64 || '').replace(/\s/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(s) || s.length % 4 !== 0) return -1;
+  var pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  return Math.floor((s.length * 3) / 4) - pad;
+}
+async function handleUploadTimetableFile(request, env) {
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the file.');
+  const kind = String(body.kind || '').trim();
+  const mime = String(body.mime || '').trim();
+  const data = String(body.data || '').replace(/\s/g, '');
+  if (kind !== 'image' && kind !== 'pdf') return err(400, 'That file is not a photo or a PDF.');
+  if (kind === 'image' && mime !== 'image/jpeg' && mime !== 'image/png') {
+    return err(400, 'Photos must be JPG or PNG.');
+  }
+  if (kind === 'pdf' && mime !== 'application/pdf') return err(400, 'That file is not a PDF.');
+  const bytes = base64Bytes(data);
+  if (bytes < 0) return err(400, 'That file could not be read. Try uploading it again.');
+  if (bytes > TT_FILE_MAX_BYTES) return err(400, 'That file is too big — it must be under 400 KB.');
+  try {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM timetable_files'),
+      env.DB.prepare('INSERT INTO timetable_files (id, kind, mime, data) VALUES (1, ?, ?, ?)').bind(kind, mime, data),
+    ]);
+    const row = await env.DB.prepare('SELECT * FROM timetable_files WHERE id = 1').first();
+    return json({ file: timetableFileRow(row) }, 201);
+  } catch (e) {
+    return timetableNotSetup();
+  }
+}
+async function handleDeleteTimetableFile(env) {
+  try {
+    await env.DB.prepare('DELETE FROM timetable_files').run();
+    return json({ ok: true });
+  } catch (e) {
+    return timetableNotSetup();
+  }
 }
 async function handleGetStudent(request, env, id, year) {
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
@@ -1180,6 +1342,14 @@ export async function onRequest(context) {
     return handleLogout(request);
   }
 
+  // Public timetable (no session needed — the public website reads it).
+  if (segments[0] === 'timetable' && segments.length === 1 && method === 'GET') {
+    return handleGetTimetable(env);
+  }
+  if (segments[0] === 'timetable' && segments[1] === 'file' && segments.length === 2 && method === 'GET') {
+    return handleGetTimetableFile(env);
+  }
+
   // Everything else needs a valid session.
   if (!(await isAuthed(request, env))) return err(401, 'Sign in again.');
 
@@ -1246,6 +1416,23 @@ export async function onRequest(context) {
     // Attendance
     if (segments[0] === 'attendance' && method === 'GET') return handleGetAttendance(request, env);
     if (segments[0] === 'attendance' && method === 'POST') return handleMarkAttendance(request, env);
+
+    // Timetable (admin: add / edit / delete; the public read is above)
+    if (segments[0] === 'timetable' && segments.length === 1 && method === 'POST') {
+      return handleCreateTimetable(request, env);
+    }
+    if (segments[0] === 'timetable' && segments[1] === 'file' && method === 'POST') {
+      return handleUploadTimetableFile(request, env);
+    }
+    if (segments[0] === 'timetable' && segments[1] === 'file' && method === 'DELETE') {
+      return handleDeleteTimetableFile(env);
+    }
+    if (segments[0] === 'timetable' && segments[1] && method === 'PATCH') {
+      return handleUpdateTimetable(request, env, segments[1]);
+    }
+    if (segments[0] === 'timetable' && segments[1] && method === 'DELETE') {
+      return handleDeleteTimetable(env, segments[1]);
+    }
 
     // Results
     if (segments[0] === 'results' && method === 'POST') return handleCreateResult(request, env);

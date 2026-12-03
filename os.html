@@ -28,6 +28,7 @@
       <button class="nav-link active" data-view="dashboard"><span class="ico">&#9783;</span> Dashboard</button>
       <button class="nav-link" data-view="students"><span class="ico">&#9786;</span> Students</button>
       <button class="nav-link" data-view="admissions"><span class="ico">&#9993;</span> Admissions</button>
+      <button class="nav-link" data-view="timetable"><span class="ico">&#128197;</span> Timetable</button>
       <div class="nav-label">Tools</div>
       <button class="nav-link" data-view="expenses"><span class="ico">&#8358;</span> Expenses</button>
       <button class="nav-link" data-view="attendance"><span class="ico">&#10003;</span> Attendance</button>
@@ -139,6 +140,21 @@
         </div>
         <div id="admError"></div>
         <div id="admContent"><p class="loading">Loading…</p></div>
+      </section>
+
+      <!-- ============ TIMETABLE ============ -->
+      <section class="view" id="view-timetable">
+        <div class="view-head">
+          <div>
+            <h2>Timetable</h2>
+            <p>What is taught, when, and by whom.</p>
+          </div>
+          <div class="view-actions">
+            <button class="btn" id="addTimetableBtn">+ Add class</button>
+          </div>
+        </div>
+        <div id="ttError"></div>
+        <div id="ttContent"><p class="loading">Loading…</p></div>
       </section>
 
       <!-- ============ EXPENSES ============ -->
