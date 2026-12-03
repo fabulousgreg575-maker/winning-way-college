@@ -649,3 +649,41 @@ td strong{vertical-align:middle}
 /* Start fresh card: quiet on purpose — a thin red edge, nothing loud. */
 .danger-zone{border-color:rgba(180,35,24,.28)}
 .danger-zone h2{color:var(--red)}
+
+/* ---------- Bulk CSV import ---------- */
+/* The preview table is wide — the modal stretches for it. */
+.modal.wide{max-width:980px}
+.imp-cols{
+  font-size:13px;line-height:1.55;color:var(--ink-soft);
+  background:var(--blue-soft);border:1px solid #c7dbfb;border-radius:10px;
+  padding:10px 12px;margin-bottom:14px;
+}
+.imp-cols code{font-size:12px;word-break:break-all}
+.imp-counts{font-size:13.5px;font-weight:600;color:var(--ink-soft);margin-bottom:10px}
+.imp-wrap{max-height:46vh;overflow:auto;border:1px solid rgba(15,42,68,.12)}
+.imp-table{font-size:13.5px}
+.imp-table th{position:sticky;top:0;background:#f2f5f9;z-index:1}
+.imp-table th,.imp-table td{white-space:nowrap;padding:6px 8px;vertical-align:middle}
+.imp-table input[type="text"],.imp-table input[type="tel"],.imp-table select{
+  width:100%;min-width:84px;max-width:170px;
+  padding:6px 8px;font-size:13.5px;font-family:inherit;
+  border:1px solid rgba(15,42,68,.2);border-radius:8px;background:#fff;color:var(--ink);
+}
+.imp-table input:focus,.imp-table select:focus{outline:2px solid var(--blue);outline-offset:0;border-color:var(--blue)}
+.imp-table tr.row-bad{background:var(--red-soft)}
+.imp-table tr.row-dup{background:var(--amber-soft)}
+.imp-status{font-size:12.5px;font-weight:600;line-height:1.35}
+.imp-status.ok{color:var(--green)}
+.imp-status.bad{color:var(--red)}
+.imp-status.dup{color:var(--amber)}
+.imp-summary{font-size:14.5px;line-height:1.55;margin:6px 0}
+.imp-note{font-size:14px;line-height:1.55;margin-bottom:10px}
+.imp-note.bad{color:var(--red);font-weight:600}
+.imp-list{
+  max-height:180px;overflow:auto;font-size:13.5px;line-height:1.7;
+  border:1px solid rgba(15,42,68,.12);border-radius:10px;padding:10px 12px;
+  background:rgba(255,255,255,.6);
+}
+@media (max-width:860px){
+  .modal.wide{max-width:100%}
+}

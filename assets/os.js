@@ -177,7 +177,11 @@ function openModal(title, hint, bodyHtml, actions){
   });
   modalBackdrop.classList.add('open');
 }
-function closeModal(){ modalBackdrop.classList.remove('open'); }
+function closeModal(){
+  modalBackdrop.classList.remove('open');
+  var m = document.querySelector('.modal');
+  if (m) m.classList.remove('wide');
+}
 function modalError(msg){
   var e = $('#modalError');
   e.textContent = msg;
@@ -193,11 +197,13 @@ document.addEventListener('keydown', function(e){
     if (sd) sd.classList.remove('open');
   }
 });
-/* Enter inside a form field saves the form — no need to hunt for the button. */
+/* Enter inside a form field saves the form — no need to hunt for the button.
+   Not inside the import preview table: there Enter must never fire Import. */
 modalBackdrop.addEventListener('keydown', function(e){
   if (e.key !== 'Enter') return;
   var t = e.target;
   if (!t || t.tagName !== 'INPUT') return;
+  if (t.closest && t.closest('.imp-table')) return;
   var type = (t.getAttribute('type') || 'text').toLowerCase();
   if (['text','tel','number','date','month'].indexOf(type) === -1) return;
   var primary = null;
@@ -613,6 +619,7 @@ $('#stuPayment').addEventListener('change', function(){ state.stu.payment = this
 $('#stuSort').addEventListener('change', function(){ state.stu.sort = this.value; state.stu.page = 1; loadStudents(); });
 $('#stuMonth').addEventListener('change', function(){ state.stu.month = this.value || monthStr(); state.stu.page = 1; loadStudents(); });
 $('#registerBtn').addEventListener('click', openRegisterModal);
+$('#importCsvBtn').addEventListener('click', openImportModal);
 $('#exportCsvBtn').addEventListener('click', exportCsv);
 $$('#stuViewSwitch .view-btn').forEach(function(b){
   b.addEventListener('click', function(){
@@ -837,6 +844,413 @@ function exportCsv(){
   a.click();
   setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
   toast('CSV downloaded.');
+}
+
+/* ---------- Bulk CSV import ---------- */
+/* Add many students at once from a CSV file or pasted rows. The headmaster
+   checks every row in a preview first — nothing bad slips in silently. */
+var IMPORT_HEADER = 'Name,Phone,Class,Type,Subjects,Admission date,Fee per month (GH\u20B5)';
+var IMPORT_COLS = [
+  {key:'name', labels:['name','fullname','studentname','student']},
+  {key:'phone', labels:['phone','phonenumber','tel','telephone']},
+  {key:'class', labels:['class']},
+  {key:'type', labels:['type','studenttype']},
+  {key:'subjects', labels:['subjects','subject']},
+  {key:'admissionDate', labels:['admissiondate','admission','date']},
+  {key:'fee', labels:['feepermonth','feepermonthgh','fee','monthlyfee']}
+];
+var IMPORT_ORDER = ['name','phone','class','type','subjects','admissionDate','fee'];
+var imp = {rows:[], existingKeys:null, sourceText:'', importBtn:null};
+
+/* Small CSV parser: handles quoted fields, commas inside quotes, CRLF and
+   blank lines — the things a spreadsheet export actually produces. */
+function parseCsv(text){
+  var rows = [], row = [], cur = '', inQ = false;
+  text = String(text || '').replace(/^\ufeff/, '');
+  for (var i = 0; i < text.length; i++){
+    var c = text[i];
+    if (inQ){
+      if (c === '"'){
+        if (text[i+1] === '"'){ cur += '"'; i++; }
+        else inQ = false;
+      } else cur += c;
+    } else if (c === '"'){ inQ = true; }
+    else if (c === ','){ row.push(cur); cur = ''; }
+    else if (c === '\n'){ row.push(cur); cur = ''; rows.push(row); row = []; }
+    else if (c === '\r'){ /* part of CRLF, the \n closes the row */ }
+    else cur += c;
+  }
+  if (cur !== '' || row.length){ row.push(cur); rows.push(row); }
+  return rows.filter(function(r){
+    return r.some(function(cell){ return String(cell).trim() !== ''; });
+  });
+}
+function headerNorm(h){
+  return String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+/* Map the header row to columns by name; if the first row is not a
+   header at all, fall back to the fixed column order. */
+function detectImportColumns(firstRow){
+  var idx = {}, found = 0;
+  firstRow.forEach(function(cell, i){
+    var h = headerNorm(cell);
+    if (!h) return;
+    IMPORT_COLS.forEach(function(col){
+      if (idx[col.key] === undefined && col.labels.indexOf(h) !== -1){
+        idx[col.key] = i; found++;
+      }
+    });
+  });
+  if (found >= 2 && idx.name !== undefined) return {idx:idx, isHeader:true};
+  var positional = {};
+  IMPORT_ORDER.forEach(function(key, i){ positional[key] = i; });
+  return {idx:positional, isHeader:false};
+}
+var IMPORT_MONTHS = {jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11,
+  january:0,february:1,march:2,april:3,june:5,july:6,august:7,september:8,october:9,november:10,december:11};
+function validIsoDate(y, mo, d){
+  var dt = new Date(Date.UTC(y, mo, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo || dt.getUTCDate() !== d) return null;
+  return y + '-' + String(mo+1).padStart(2,'0') + '-' + String(d).padStart(2,'0');
+}
+/* Dates the way people actually write them: 2026-12-02, 02/12/2026
+   (day first, as in Ghana), 02 Dec 2026, Dec 2, 2026. Returns ISO or null. */
+function parseImportDate(raw){
+  var s = String(raw || '').trim();
+  if (!s) return null;
+  var m;
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s))) return validIsoDate(+m[1], +m[2]-1, +m[3]);
+  if ((m = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(s))) return validIsoDate(+m[3], +m[2]-1, +m[1]);
+  if ((m = /^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(s))){
+    var mi = IMPORT_MONTHS[m[2].toLowerCase()];
+    if (mi === undefined) return null;
+    return validIsoDate(+m[3], mi, +m[1]);
+  }
+  if ((m = /^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})$/.exec(s))){
+    var mi2 = IMPORT_MONTHS[m[1].toLowerCase()];
+    if (mi2 === undefined) return null;
+    return validIsoDate(+m[3], mi2, +m[2]);
+  }
+  return null;
+}
+/* Fee: blank means no fee. "GH₵200", "200.00" and "200" all work. */
+function parseImportFee(raw){
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return {value:0, ok:true};
+  s = s.replace(/GH\u20B5|GH|\u20B5/gi, '').replace(/,/g, '').trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) return {value:null, ok:false};
+  var n = Math.round(Number(s) * 100) / 100;
+  return {value:n, ok:Number.isFinite(n) && n >= 0};
+}
+/* Type, forgiving about case, spaces and wording: "shs1", "SHS 1",
+   "SHS 2", "SHS 3" and "SHS 2 & 3" all land on the right group. */
+function normaliseImportType(raw){
+  var s = String(raw || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+  if (s === 'preshs' || s === 'pre') return 'pre-shs';
+  if (s === 'shs1' || s === 'shsone') return 'shs1';
+  if (s === 'shs2' || s === 'shs3' || s === 'shs23' || s === 'shs2and3') return 'shs2-3';
+  if (s === 'remedial') return 'remedial';
+  return null;
+}
+function parseSubjectsCell(raw){
+  return String(raw || '').split(';').map(function(x){ return x.trim(); }).filter(function(x){ return x !== ''; });
+}
+function dupKey(name, phone){
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ') + '|' + String(phone || '').replace(/\D/g, '');
+}
+function buildImportRows(text){
+  var parsed = parseCsv(text);
+  if (!parsed.length) return {rows:[], error:'Nothing to read — the file or pasted text is empty.'};
+  var map = detectImportColumns(parsed[0]);
+  var start = map.isHeader ? 1 : 0;
+  var rows = [];
+  if (parsed.length - start > 500) return {rows:[], error:'More than 500 rows — split the file and import it in two goes.'};
+  for (var i = start; i < parsed.length; i++){
+    var cells = parsed[i];
+    var get = function(key){
+      var ix = map.idx[key];
+      if (ix === undefined || ix >= cells.length) return '';
+      return String(cells[ix] == null ? '' : cells[ix]).trim();
+    };
+    var dateRaw = get('admissionDate');
+    var feeParsed = parseImportFee(get('fee'));
+    rows.push({
+      n: i + 1,
+      name: get('name'),
+      phone: get('phone'),
+      class: get('class'),
+      type: normaliseImportType(get('type')),
+      typeRaw: get('type'),
+      subjects: parseSubjectsCell(get('subjects')),
+      subjectsRaw: get('subjects'),
+      admissionDate: dateRaw ? parseImportDate(dateRaw) || '' : todayStr(),
+      dateRaw: dateRaw,
+      fee: feeParsed.value,
+      feeRaw: get('fee'),
+      feeError: !feeParsed.ok,
+      errors: [], duplicate: false, include: false, includeTouched: false
+    });
+  }
+  if (!rows.length) return {rows:[], error:'No student rows found — check the file has the columns above.'};
+  return {rows:rows, error:null};
+}
+function validateImportRow(r, existingKeys, fileSeen){
+  var errs = [];
+  if (!r.name) errs.push('Name is missing');
+  if (!r.class) errs.push('Class is missing');
+  if (!r.type) errs.push('Type is not recognised — use Pre-SHS, SHS 1, SHS 2 & 3 or Remedial');
+  if (!r.admissionDate) errs.push('Date is not recognised — use e.g. 02 Dec 2026');
+  if (r.feeError) errs.push('Fee is not a number');
+  var key = dupKey(r.name, r.phone);
+  var dup = false;
+  if (r.name && existingKeys && existingKeys.has(key)) dup = true;
+  if (r.name && fileSeen){
+    if (fileSeen.has(key)) dup = true;
+    fileSeen.add(key);
+  }
+  r.errors = errs;
+  r.duplicate = dup;
+  if (errs.length){ r.include = false; }
+  else if (!r.includeTouched){ r.include = !dup; }
+  return r;
+}
+function validateAllImportRows(){
+  var fileSeen = new Set();
+  imp.rows.forEach(function(r){ validateImportRow(r, imp.existingKeys, fileSeen); });
+}
+/* Every student already in the school, so the preview can flag
+   duplicates before anything is imported. */
+function fetchAllStudentKeys(){
+  var keys = new Set(), page = 1;
+  function next(){
+    return api('/students?page=' + page + '&per_page=100').then(function(d){
+      (d.students || []).forEach(function(s){ keys.add(dupKey(s.name, s.phone)); });
+      if (page < (d.totalPages || 1) && page < 20){ page++; return next(); }
+      return keys;
+    });
+  }
+  return next();
+}
+function downloadImportTemplate(){
+  var lines = [IMPORT_HEADER,
+    'Ama Serwaa,0240000000,SHS 1,SHS 1,English; Maths; Science,02 Dec 2026,200'];
+  var blob = new Blob(['\ufeff' + lines.join('\r\n') + '\r\n'], {type:'text/csv;charset=utf-8'});
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'students-import-template.csv';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  toast('Template downloaded.');
+}
+function importCounts(){
+  var ready = 0, bad = 0, skipped = 0;
+  imp.rows.forEach(function(r){
+    if (r.errors.length) bad++;
+    else if (r.include) ready++;
+    else skipped++;
+  });
+  return {ready:ready, bad:bad, skipped:skipped};
+}
+function importStatusHtml(r){
+  if (r.errors.length) return '<span class="imp-status bad">' + esc(r.errors.join('; ')) + '</span>';
+  if (r.duplicate) return '<span class="imp-status dup">' + (r.include ? 'Duplicate — will import anyway' : 'Duplicate — already exists') + '</span>';
+  return '<span class="imp-status ok">Ready</span>';
+}
+function refreshImportPreview(){
+  validateAllImportRows();
+  imp.rows.forEach(function(r, i){
+    var st = document.querySelector('[data-imp-status="' + i + '"]');
+    if (st) st.innerHTML = importStatusHtml(r);
+    var cb = document.querySelector('[data-imp-include="' + i + '"]');
+    if (cb){
+      cb.checked = r.include;
+      cb.disabled = r.errors.length > 0;
+    }
+  });
+  var c = importCounts();
+  var line = $('#impCounts');
+  if (line) line.textContent = c.ready + ' ready to import · ' + c.bad + ' need fixing · ' + c.skipped + ' skipped';
+  if (imp.importBtn){
+    imp.importBtn.disabled = c.ready === 0;
+    imp.importBtn.textContent = c.ready === 1 ? 'Import 1 student' : 'Import ' + c.ready + ' students';
+  }
+}
+function renderImportPreview(){
+  var modal = document.querySelector('.modal');
+  if (modal) modal.classList.add('wide');
+  var c = importCounts();
+  var typeOpts = '<option value="">— choose —</option>' + STUDENT_TYPES.map(function(t){
+    return '<option value="' + t.value + '">' + t.label + '</option>';
+  }).join('');
+  var rowsHtml = imp.rows.map(function(r, i){
+    return '<tr data-imp-row="' + i + '">' +
+      '<td><input type="checkbox" data-imp-include="' + i + '" data-imp-idx="' + i + '"' + (r.include ? ' checked' : '') + (r.errors.length ? ' disabled' : '') + ' aria-label="Include this row"></td>' +
+      '<td>' + r.n + '</td>' +
+      '<td><input type="text" data-imp-field="name" data-imp-idx="' + i + '" value="' + esc(r.name) + '"></td>' +
+      '<td><input type="tel" data-imp-field="phone" data-imp-idx="' + i + '" value="' + esc(r.phone) + '"></td>' +
+      '<td><input type="text" data-imp-field="class" data-imp-idx="' + i + '" value="' + esc(r.class) + '"></td>' +
+      '<td><select data-imp-field="type" data-imp-idx="' + i + '">' + typeOpts.replace('value="' + r.type + '"', 'value="' + r.type + '" selected') + '</select></td>' +
+      '<td><input type="text" data-imp-field="subjects" data-imp-idx="' + i + '" value="' + esc(r.subjectsRaw) + '"></td>' +
+      '<td><input type="text" data-imp-field="date" data-imp-idx="' + i + '" value="' + esc(r.dateRaw) + '" placeholder="02 Dec 2026"></td>' +
+      '<td><input type="text" inputmode="decimal" data-imp-field="fee" data-imp-idx="' + i + '" value="' + esc(r.feeRaw) + '" placeholder="200"></td>' +
+      '<td data-imp-status="' + i + '">' + importStatusHtml(r) + '</td>' +
+      '</tr>';
+  }).join('');
+  openModal('Check the rows',
+    'Fix anything red below, or untick a row to leave it out. Only ticked rows that are ready will be imported.',
+    '<p class="imp-counts" id="impCounts">' + c.ready + ' ready to import · ' + c.bad + ' need fixing · ' + c.skipped + ' skipped</p>' +
+    '<div class="table-wrap imp-wrap"><table class="imp-table"><thead><tr>' +
+    '<th></th><th>#</th><th>Name</th><th>Phone</th><th>Class</th><th>Type</th><th>Subjects</th><th>Admission date</th><th>Fee (GH\u20B5)</th><th>Status</th>' +
+    '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>',
+    [
+      {label:'Back', kind:'secondary', onClick:function(){ openImportModal(); }},
+      {label:'Import ' + c.ready + ' students', onClick:function(){ runImport(); }}
+    ]);
+  imp.importBtn = null;
+  $$('#modalActions .btn').forEach(function(b){ if (!b.classList.contains('secondary')) imp.importBtn = b; });
+  refreshImportPreview();
+  var body = $('#modalBody');
+  /* The modal body element persists between opens, so wire these delegated
+     listeners once — re-opening the preview must not stack them up. */
+  if (!body.dataset.impWired){
+    body.dataset.impWired = '1';
+    body.addEventListener('input', function(e){
+    var t = e.target;
+    var idx = t.getAttribute && t.getAttribute('data-imp-idx');
+    if (idx === null || idx === undefined) return;
+    var r = imp.rows[+idx];
+    if (!r) return;
+    var field = t.getAttribute('data-imp-field');
+    if (field === 'name') r.name = t.value.trim();
+    else if (field === 'phone') r.phone = t.value.trim();
+    else if (field === 'class') r.class = t.value.trim();
+    else if (field === 'subjects'){ r.subjectsRaw = t.value; r.subjects = parseSubjectsCell(t.value); }
+    else if (field === 'date'){
+      r.dateRaw = t.value.trim();
+      r.admissionDate = r.dateRaw ? parseImportDate(r.dateRaw) || '' : todayStr();
+    }
+    else if (field === 'fee'){
+      r.feeRaw = t.value.trim();
+      var fp = parseImportFee(r.feeRaw);
+      r.fee = fp.value; r.feeError = !fp.ok;
+    }
+    refreshImportPreview();
+  });
+  body.addEventListener('change', function(e){
+    var t = e.target;
+    var idx = t.getAttribute && t.getAttribute('data-imp-idx');
+    if (idx === null || idx === undefined) return;
+    var r = imp.rows[+idx];
+    if (!r) return;
+    if (t.getAttribute('data-imp-include') !== null){
+      r.includeTouched = true;
+      r.include = t.checked;
+      refreshImportPreview();
+      return;
+    }
+    var field = t.getAttribute('data-imp-field');
+    if (field === 'type'){
+      r.type = t.value || null;
+      r.typeRaw = t.value ? typeLabel(t.value) : '';
+      refreshImportPreview();
+    }
+  });
+  }
+}
+function runImport(){
+  var toSend = [];
+  imp.rows.forEach(function(r){
+    if (!r.include || r.errors.length) return;
+    toSend.push({
+      row: r.n, name: r.name, phone: r.phone, class: r.class,
+      studentType: r.type, subjects: r.subjects,
+      admissionDate: r.admissionDate, feePerMonth: r.fee,
+      allowDuplicate: r.duplicate === true
+    });
+  });
+  if (!toSend.length){ modalError('Tick at least one ready row to import.'); return; }
+  if (imp.importBtn) imp.importBtn.disabled = true;
+  api('/students/import', {method:'POST', body:{rows:toSend}}).then(function(d){
+    var added = d.added || [], skipped = d.skipped || [];
+    var html = '';
+    if (d.error) html += '<p class="imp-note bad">' + esc(d.error) + '</p>';
+    html += '<p class="imp-summary"><strong>' + added.length + ' student' + (added.length === 1 ? '' : 's') + ' added.</strong></p>';
+    if (added.length){
+      html += '<div class="imp-list">' + added.map(function(a){
+        return '<div>' + esc(a.id) + ' — ' + esc(a.name) + '</div>';
+      }).join('') + '</div>';
+    }
+    if (skipped.length){
+      html += '<p class="imp-summary" style="margin-top:14px"><strong>' + skipped.length + ' row' + (skipped.length === 1 ? '' : 's') + ' skipped:</strong></p>' +
+        '<div class="imp-list">' + skipped.map(function(s){
+          return '<div>Row ' + esc(s.row) + (s.name ? ' — ' + esc(s.name) : '') + ': ' + esc(s.reason) + '</div>';
+        }).join('') + '</div>';
+    }
+    openModal('Import finished', '', html, [
+      {label:'Done', onClick:function(){
+        closeModal();
+        state.catalog = null;
+        loadCatalog().then(function(){ loadStudents(); });
+        if (state.view === 'dashboard') loadDashboard();
+        toast(added.length + ' student' + (added.length === 1 ? '' : 's') + ' added.');
+      }}
+    ]);
+  }).catch(function(err){
+    if (imp.importBtn) imp.importBtn.disabled = false;
+    modalError(err.message || 'Could not import the students.');
+  });
+}
+function openImportModal(){
+  var modal = document.querySelector('.modal');
+  if (modal) modal.classList.add('wide');
+  openModal('Import students',
+    'Add many students at once from a CSV file or pasted rows. You will check every row before anything is saved.',
+    '<div class="imp-cols"><strong>Columns, in this order:</strong><br><code>' + esc(IMPORT_HEADER) + '</code>' +
+    '<br>Type must be Pre-SHS, SHS 1, SHS 2 &amp; 3 or Remedial. Subjects are separated by ; — e.g. English; Maths; Science. ' +
+    'Dates can be 02 Dec 2026, 2026-12-02 or 02/12/2026. Leave Phone or Fee blank if there is none.</div>' +
+    '<div class="field"><label for="impFile">CSV file</label><input type="file" id="impFile" accept=".csv,text/csv"></div>' +
+    '<div class="field"><label for="impPaste">Or paste rows</label>' +
+    '<textarea id="impPaste" rows="6" placeholder="' + esc(IMPORT_HEADER) + '&#10;Ama Serwaa,0240000000,SHS 1,SHS 1,English; Maths; Science,02 Dec 2026,200">' + esc(imp.sourceText) + '</textarea></div>' +
+    '<button type="button" class="btn ghost" id="impTemplateBtn">Download a template CSV</button>',
+    [
+      {label:'Cancel', kind:'secondary', onClick:closeModal},
+      {label:'Check rows', onClick:function(){
+        var fileInput = $('#impFile');
+        var pasted = ($('#impPaste').value || '').trim();
+        if (fileInput && fileInput.files && fileInput.files.length){
+          var reader = new FileReader();
+          reader.onload = function(){
+            imp.sourceText = String(reader.result || '');
+            startImportPreview();
+          };
+          reader.onerror = function(){ modalError('Could not read that file. Try again or paste the rows.'); };
+          reader.readAsText(fileInput.files[0]);
+        } else if (pasted){
+          imp.sourceText = pasted;
+          startImportPreview();
+        } else {
+          modalError('Choose a CSV file or paste the rows first.');
+        }
+      }}
+    ]);
+  var tpl = $('#impTemplateBtn');
+  if (tpl) tpl.addEventListener('click', downloadImportTemplate);
+}
+function startImportPreview(){
+  var built = buildImportRows(imp.sourceText);
+  if (built.error){ modalError(built.error); return; }
+  imp.rows = built.rows;
+  imp.existingKeys = null;
+  fetchAllStudentKeys().then(function(keys){
+    imp.existingKeys = keys;
+    validateAllImportRows();
+    renderImportPreview();
+  }).catch(function(){
+    imp.existingKeys = new Set();
+    validateAllImportRows();
+    renderImportPreview();
+  });
 }
 
 /* ---------- Register student ---------- */

@@ -366,6 +366,97 @@ async function handleCreateStudent(request, env) {
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
   return json({ student: studentRow(row) }, 201);
 }
+// ---------- bulk CSV import ----------
+// One request imports many students at once, through the same rules as
+// registering one student by hand: name and class required, type must be
+// one of the four groups, admission date a real date, fee a number >= 0.
+// Duplicates (same name + phone) are skipped unless the row was explicitly
+// allowed through. Inserts run in small batches so a long list never
+// blows the D1 batch limit, and the student-ID counter moves forward with
+// each batch, so IDs stay sequential (WWC-001, WWC-002, …) exactly as
+// if the students had been registered one by one. Every row is validated
+// again here — the browser's preview check is a kindness, this is the rule.
+function dupKey(name, phone) {
+  return (
+    String(name || '').trim().toLowerCase().replace(/\s+/g, ' ') +
+    '|' +
+    String(phone || '').replace(/\D/g, '')
+  );
+}
+async function handleImportStudents(request, env) {
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.rows)) return err(400, 'Send the rows to import.');
+  const rows = body.rows.slice(0, 500);
+  if (!rows.length) return err(400, 'Nothing to import.');
+  const hasTypeCol = await hasStudentTypeColumn(env);
+  const existing = await env.DB.prepare('SELECT name, phone FROM students').all();
+  const seen = new Set();
+  for (const r of existing.results || []) seen.add(dupKey(r.name, r.phone));
+  const meta = await env.DB.prepare("SELECT value FROM meta WHERE key = 'next_student_seq'").first();
+  let seq = Number(meta?.value) || 1;
+  const added = [];
+  const skipped = [];
+  const fileSeen = new Set();
+  const CHUNK = 50;
+  let chunk = [];
+  let pending = [];
+  async function flushChunk() {
+    if (!chunk.length) return;
+    chunk.push(
+      env.DB.prepare("UPDATE meta SET value = ? WHERE key = 'next_student_seq'").bind(String(seq)),
+    );
+    await env.DB.batch(chunk);
+    for (const p of pending) added.push(p);
+    chunk = [];
+    pending = [];
+  }
+  try {
+    for (let i = 0; i < rows.length; i++) {
+      const raw = rows[i] && typeof rows[i] === 'object' ? rows[i] : {};
+      const rowNo = Number(raw.row) || i + 1;
+      const name = String(raw.name || '').trim();
+      const klass = String(raw.class || '').trim();
+      const phone = String(raw.phone || '').trim();
+      const type = validStudentType(raw.studentType);
+      const admissionDate = String(raw.admissionDate || '').trim();
+      const fee = Number(raw.feePerMonth);
+      const subjects = Array.isArray(raw.subjects)
+        ? raw.subjects.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        : [];
+      if (!name) { skipped.push({ row: rowNo, name: '', reason: 'Name is missing.' }); continue; }
+      if (!klass) { skipped.push({ row: rowNo, name, reason: 'Class is missing.' }); continue; }
+      if (!type) { skipped.push({ row: rowNo, name, reason: 'Student type is missing or not recognised.' }); continue; }
+      if (!isDate(admissionDate)) { skipped.push({ row: rowNo, name, reason: 'Admission date is not a valid date.' }); continue; }
+      if (!Number.isFinite(fee) || fee < 0) { skipped.push({ row: rowNo, name, reason: 'Fee per month is not a valid amount.' }); continue; }
+      const key = dupKey(name, phone);
+      if (raw.allowDuplicate !== true && (seen.has(key) || fileSeen.has(key))) {
+        skipped.push({ row: rowNo, name, reason: 'A student with the same name and phone already exists.' });
+        continue;
+      }
+      const id = `WWC-${String(seq).padStart(3, '0')}`;
+      seq++;
+      chunk.push(
+        env.DB.prepare(
+          hasTypeCol
+            ? 'INSERT INTO students (id, name, phone, class, subjects, admission_date, fee_per_month, status, student_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            : 'INSERT INTO students (id, name, phone, class, subjects, admission_date, fee_per_month, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        ).bind(id, name, phone, klass, JSON.stringify(subjects), admissionDate, fee, 'active', ...(hasTypeCol ? [type] : [])),
+      );
+      seen.add(key);
+      fileSeen.add(key);
+      pending.push({ id, name, class: klass, studentType: type });
+      if (chunk.length >= CHUNK) await flushChunk();
+    }
+    await flushChunk();
+  } catch (e) {
+    return json({
+      added,
+      skipped,
+      error: `Import stopped part-way (${e?.message || 'database error'}). The students listed as added are in; the rest were not imported.`,
+    });
+  }
+  return json({ added, skipped });
+}
 async function handleGetStudent(request, env, id, year) {
   const row = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
   if (!row) return err(404, 'Student not found.');
@@ -1107,6 +1198,9 @@ export async function onRequest(context) {
     }
     if (segments[0] === 'students' && segments.length === 1 && method === 'POST') {
       return handleCreateStudent(request, env);
+    }
+    if (segments[0] === 'students' && segments[1] === 'import' && method === 'POST') {
+      return handleImportStudents(request, env);
     }
     if (segments[0] === 'students' && segments[1] === 'search' && method === 'GET') {
       return handleSearchStudents(request, env);
