@@ -1694,13 +1694,22 @@ function loadAdmissions(){
   var box = $('#admContent'), errBox = $('#admError');
   errBox.innerHTML = '';
   box.innerHTML = '<p class="loading">Loading admissions…</p>';
-  api('/admissions').then(function(d){
+  /* WhatsApp number comes from the school record in the database, so a
+     number change in SchoolOS flows through here automatically. Falls back
+     to the current number if the school record cannot be read. */
+  Promise.all([
+    api('/admissions'),
+    api('/school').catch(function(){ return null; })
+  ]).then(function(res){
+    var d = res[0], school = res[1] || {};
+    var wa = String(school.whatsapp || '233244653758').replace(/[^0-9]/g, '');
+    var waDisplay = wa.replace(/^233/, '0');
     var recent = d.recent || [];
     var html = '';
     html += '<div class="card wa-card"><h2>New admissions come through WhatsApp</h2>' +
       '<p>Parents message the school on WhatsApp to ask about classes. Answer them there, take the student\'s details, then register the student from the Students page.</p>' +
-      '<div class="wa-num">WhatsApp: 0244653758</div>' +
-      '<a class="wa-btn" href="https://wa.me/233244653758" target="_blank" rel="noopener">Open WhatsApp &#8599;</a> ' +
+      '<div class="wa-num">WhatsApp: ' + esc(waDisplay) + '</div>' +
+      '<a class="wa-btn" href="https://wa.me/' + esc(wa) + '" target="_blank" rel="noopener">Open WhatsApp &#8599;</a> ' +
       '<button class="wa-btn" id="admRegister">+ Register student</button></div>';
 
     html += '<div class="grid stats">' +
