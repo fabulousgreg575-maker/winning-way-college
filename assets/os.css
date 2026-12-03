@@ -154,12 +154,13 @@ h3{font-size:15px}
 }
 .search-drop.open{display:block}
 .search-item{
-  display:block;width:100%;text-align:left;
-  padding:11px 14px;border:none;background:none;
+  display:flex;gap:10px;align-items:center;width:100%;text-align:left;
+  padding:9px 14px;border:none;background:none;
   font-size:14px;border-bottom:1px solid rgba(15,42,68,.07);
 }
 .search-item:last-child{border-bottom:none}
 .search-item:hover{background:var(--blue-soft)}
+.search-item .s-text{min-width:0}
 .search-item .s-name{font-weight:600;color:var(--ink)}
 .search-item .s-meta{color:var(--muted);font-size:12.5px}
 .search-empty{padding:12px 14px;color:var(--muted);font-size:13.5px}
@@ -433,7 +434,10 @@ td .sub{color:var(--muted);font-size:12.5px}
 .stu-card:hover{transform:translateY(-2px);box-shadow:0 16px 36px rgba(15,42,68,.14), inset 0 1px 0 rgba(255,255,255,.85)}
 .stu-card:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .stu-top{display:flex;gap:13px;align-items:center}
-.stu-avatar{width:50px;height:50px;font-size:17px}
+.stu-avatar{width:52px;height:52px;flex:none}
+.stu-avatar-sm{width:28px;height:28px;flex:none}
+td .stu-avatar-sm{vertical-align:middle;margin-right:8px}
+td strong{vertical-align:middle}
 .stu-head{min-width:0}
 .stu-name{
   font-size:21px;font-weight:800;letter-spacing:-.01em;line-height:1.2;color:var(--ink);
@@ -451,11 +455,13 @@ td .sub{color:var(--muted);font-size:12.5px}
 .profile-head{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .avatar{
   width:62px;height:62px;flex:none;border-radius:50%;
-  background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;
+  background:#e8eef5;
   display:flex;align-items:center;justify-content:center;
   font-size:22px;font-weight:800;
   box-shadow:0 8px 18px rgba(37,99,235,.35), inset 0 1px 0 rgba(255,255,255,.3);
+  overflow:hidden;
 }
+.avatar svg{width:100%;height:100%;display:block}
 .profile-head .p-name{font-size:21px;font-weight:800;letter-spacing:-.01em}
 .profile-head .p-meta{color:var(--muted);font-size:13.5px;margin-top:3px}
 .profile-head .p-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}

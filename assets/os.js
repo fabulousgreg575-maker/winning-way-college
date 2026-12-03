@@ -46,6 +46,58 @@ function debounce(fn, ms){
   };
 }
 
+/* ---------- Student avatars ---------- */
+/* Small flat illustrated avatar heads (inline SVG, no image files, no
+   network requests). One variant is picked deterministically from the
+   student ID, so the same student always shows the same face. These are
+   illustrations, not photos — nobody uploads a student photo. */
+var AVATARS = [
+  {bg:'#dbeafe', skin:'#8d5a3b', shirt:'#2563eb',
+   hair:'<path d="M21 27 Q19 15 32 15 Q45 15 43 27 Q42 21 32 21 Q22 21 21 27 Z" fill="#1c1917"/>'},
+  {bg:'#dcfce7', skin:'#5b3a29', shirt:'#16a34a',
+   hair:'<g fill="#111827"><circle cx="22" cy="19" r="5.5"/><circle cx="28" cy="14" r="6"/><circle cx="35" cy="14" r="6"/><circle cx="41" cy="19" r="5.5"/><circle cx="19" cy="25" r="4.5"/><circle cx="45" cy="25" r="4.5"/><circle cx="25" cy="16" r="5"/><circle cx="38" cy="16" r="5"/></g>'},
+  {bg:'#fee2e2', skin:'#a06a42', shirt:'#7c3aed',
+   hair:'<path d="M20 29 Q18 13 32 13 Q46 13 44 29 Q42 22 32 22 Q22 22 20 29 Z" fill="#ea580c"/><circle cx="41" cy="15" r="4" fill="#ea580c"/>'},
+  {bg:'#cffafe', skin:'#6b4226', shirt:'#0d9488',
+   hair:'<path d="M21.5 26 Q21 17 32 17 Q43 17 42.5 26 Q40 21 32 21 Q24 21 21.5 26 Z" fill="#1f2937"/>',
+   glasses:'<g fill="rgba(255,255,255,.28)" stroke="#22303f" stroke-width="1.5"><circle cx="27" cy="28.5" r="4.6"/><circle cx="37" cy="28.5" r="4.6"/><path d="M31.6 28.5h.8" fill="none"/><path d="M22.4 27.5l-3.4-1.6M41.6 27.5l3.4-1.6" fill="none"/></g>'},
+  {bg:'#fce7f3', skin:'#c68e5f', shirt:'#db2777',
+   hair:'<path d="M21 27 Q19 15 32 15 Q45 15 43 27 Q42 21 32 21 Q22 21 21 27 Z" fill="#1c1917"/><g fill="#1c1917"><circle cx="19.5" cy="33" r="2.6"/><circle cx="19" cy="39" r="2.6"/><circle cx="19" cy="45" r="2.4"/><circle cx="44.5" cy="33" r="2.6"/><circle cx="45" cy="39" r="2.6"/><circle cx="45" cy="45" r="2.4"/></g>'},
+  {bg:'#fef3c7', skin:'#8d5a3b', shirt:'#d97706',
+   hair:'<g fill="#292524"><circle cx="25" cy="18" r="4"/><circle cx="31" cy="14.5" r="4.5"/><circle cx="38" cy="18" r="4"/><circle cx="28" cy="15" r="4"/><circle cx="35" cy="15.5" r="4"/></g>'},
+  {bg:'#ede9fe', skin:'#5b3a29', shirt:'#dc2626',
+   hair:'<path d="M21 27 Q19 15 32 15 Q45 15 43 27 Q42 21 32 21 Q22 21 21 27 Z" fill="#111827"/><g fill="#111827"><rect x="18.5" y="24" width="4" height="20" rx="2"/><rect x="41.5" y="24" width="4" height="20" rx="2"/><rect x="22.5" y="26" width="3" height="13" rx="1.5"/><rect x="38.5" y="26" width="3" height="13" rx="1.5"/></g>'},
+  {bg:'#e0e7ff', skin:'#b07a4f', shirt:'#4f46e5',
+   hair:'<path d="M21 27 Q19 15 32 15 Q45 15 43 27 Q42 21 32 21 Q22 21 21 27 Z" fill="#1c1917"/><circle cx="32" cy="12" r="5.5" fill="#1c1917"/>',
+   glasses:'<g fill="rgba(255,255,255,.28)" stroke="#22303f" stroke-width="1.5"><circle cx="27" cy="28.5" r="4.6"/><circle cx="37" cy="28.5" r="4.6"/><path d="M31.6 28.5h.8" fill="none"/><path d="M22.4 27.5l-3.4-1.6M41.6 27.5l3.4-1.6" fill="none"/></g>'},
+  {bg:'#d1fae5', skin:'#7a4a2b', shirt:'#65a30d',
+   hair:'<path d="M21 27 Q19 15 32 15 Q45 15 43 27 Q42 21 32 21 Q22 21 21 27 Z" fill="#111827"/><g fill="#111827"><ellipse cx="25" cy="17" rx="3" ry="4.5"/><ellipse cx="32" cy="15" rx="3" ry="5"/><ellipse cx="39" cy="17" rx="3" ry="4.5"/></g>'},
+  {bg:'#ffedd5', skin:'#6b4226', shirt:'#ea580c',
+   hair:'<path d="M20 29 Q18 13 32 13 Q46 13 44 29 Q42 22 32 22 Q22 22 20 29 Z" fill="#15803d"/><circle cx="23" cy="15" r="4" fill="#15803d"/>'}
+];
+function avatarVariant(id){
+  var s = String(id || '');
+  var h = 5381;
+  for (var i = 0; i < s.length; i++){ h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; }
+  return AVATARS[h % AVATARS.length];
+}
+function avatarSvg(id){
+  var v = avatarVariant(id);
+  return '<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false">' +
+    '<circle cx="32" cy="32" r="32" fill="' + v.bg + '"/>' +
+    '<path d="M8 64 C8 50 18 46 32 46 C46 46 56 50 56 64 Z" fill="' + v.shirt + '"/>' +
+    '<rect x="28.5" y="38" width="7" height="9" rx="3" fill="' + v.skin + '"/>' +
+    '<circle cx="21" cy="30" r="2.6" fill="' + v.skin + '"/>' +
+    '<circle cx="43" cy="30" r="2.6" fill="' + v.skin + '"/>' +
+    '<ellipse cx="32" cy="29" rx="11" ry="12" fill="' + v.skin + '"/>' +
+    v.hair +
+    '<circle cx="27.5" cy="28.5" r="1.7" fill="#22303f"/>' +
+    '<circle cx="36.5" cy="28.5" r="1.7" fill="#22303f"/>' +
+    '<path d="M28 35 Q32 38.5 36 35" stroke="#4a2c17" stroke-width="1.6" fill="none" stroke-linecap="round"/>' +
+    (v.glasses || '') +
+    '</svg>';
+}
+
 /* ---------- Student types ---------- */
 /* The four groups Red named: Pre-SHS, SHS 1, SHS 2 & 3 (one group), Remedial. */
 var STUDENT_TYPES = [
@@ -231,8 +283,9 @@ var doTopSearch = debounce(function(){
     } else {
       searchDrop.innerHTML = results.map(function(s){
         return '<button class="search-item" data-id="' + esc(s.id) + '">' +
-          '<span class="s-name">' + esc(s.name) + '</span><br>' +
-          '<span class="s-meta">' + esc(s.id) + (s.studentType ? ' &middot; ' + esc(typeLabel(s.studentType)) : '') + (s.class ? ' &middot; ' + esc(s.class) : '') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + '</span>' +
+          '<span class="avatar stu-avatar-sm">' + avatarSvg(s.id) + '</span>' +
+          '<span class="s-text"><span class="s-name">' + esc(s.name) + '</span><br>' +
+          '<span class="s-meta">' + esc(s.id) + (s.studentType ? ' &middot; ' + esc(typeLabel(s.studentType)) : '') + (s.class ? ' &middot; ' + esc(s.class) : '') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + '</span></span>' +
           '</button>';
       }).join('');
     }
@@ -638,9 +691,8 @@ function pagerHtml(s){
 function renderStudentCards(){
   var s = state.stu;
   var html = '<div class="stu-grid">' + s.rows.map(function(st){
-    var initials = String(st.name || '?').split(/\s+/).map(function(w){ return w[0]; }).slice(0,2).join('').toUpperCase();
     return '<article class="stu-card" data-id="' + esc(st.id) + '" tabindex="0" role="button" aria-label="Open ' + esc(st.name) + '">' +
-      '<div class="stu-top"><div class="avatar stu-avatar">' + esc(initials) + '</div>' +
+      '<div class="stu-top"><div class="avatar stu-avatar">' + avatarSvg(st.id) + '</div>' +
       '<div class="stu-head"><div class="stu-name">' + esc(st.name) + '</div>' +
       '<div class="stu-id">' + esc(st.id) + (st.class ? ' &middot; ' + esc(st.class) : '') + '</div></div></div>' +
       '<div class="stu-pills">' + typePill(st.studentType) + ' ' + pillFor(st.paymentStatus) + ' ' +
@@ -676,7 +728,7 @@ function renderStudentTable(){
   s.rows.forEach(function(st){
     html += '<tr data-id="' + esc(st.id) + '">' +
       '<td>' + esc(st.id) + '</td>' +
-      '<td><strong>' + esc(st.name) + '</strong></td>' +
+      '<td><span class="avatar stu-avatar-sm">' + avatarSvg(st.id) + '</span><strong>' + esc(st.name) + '</strong></td>' +
       '<td>' + esc(st.phone || '—') + '</td>' +
       '<td>' + esc(st.class || '—') + '</td>' +
       '<td>' + typePill(st.studentType) + '</td>' +
@@ -860,14 +912,13 @@ function loadProfile(){
   api('/students/' + encodeURIComponent(state.profileId) + '?year=' + state.profileYear + '&month=' + encodeURIComponent(monthStr())).then(function(d){
     var st = d.student;
     if (!st){ box.innerHTML = '<p class="empty">Student not found.</p>'; return; }
-    var initials = st.name.split(/\s+/).map(function(w){ return w[0]; }).slice(0,2).join('').toUpperCase();
     var payments = d.payments || [], att = d.attendance || [], results = d.results || [], grid = d.grid || [];
     var attPct = (d.attendancePct === null || d.attendancePct === undefined) ? null : d.attendancePct;
 
     var html = '';
     // Header card
     html += '<div class="card"><div class="profile-head">' +
-      '<div class="avatar">' + esc(initials) + '</div>' +
+      '<div class="avatar">' + avatarSvg(st.id) + '</div>' +
       '<div><div class="p-name">' + esc(st.name) + '</div>' +
       '<div class="p-meta">' + esc(st.id) + (st.studentType ? ' &middot; ' + esc(typeLabel(st.studentType)) : '') + (st.class ? ' &middot; ' + esc(st.class) : '') + (st.phone ? ' &middot; ' + esc(st.phone) : '') + '</div>' +
       '<div style="margin-top:6px">' + ((st.status || '').toLowerCase() === 'inactive'
