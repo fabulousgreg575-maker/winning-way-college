@@ -1697,8 +1697,8 @@ function loadAdmissions(){
     var html = '';
     html += '<div class="card wa-card"><h2>New admissions come through WhatsApp</h2>' +
       '<p>Parents message the school on WhatsApp to ask about classes. Answer them there, take the student\'s details, then register the student from the Students page.</p>' +
-      '<div class="wa-num">WhatsApp: 0205226074</div>' +
-      '<a class="wa-btn" href="https://wa.me/233205226074" target="_blank" rel="noopener">Open WhatsApp &#8599;</a> ' +
+      '<div class="wa-num">WhatsApp: 0244653758</div>' +
+      '<a class="wa-btn" href="https://wa.me/233244653758" target="_blank" rel="noopener">Open WhatsApp &#8599;</a> ' +
       '<button class="wa-btn" id="admRegister">+ Register student</button></div>';
 
     html += '<div class="grid stats">' +

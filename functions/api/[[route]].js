@@ -235,7 +235,7 @@ async function getSchool(env) {
   const row = await env.DB.prepare('SELECT * FROM school WHERE id = 1').first();
   return {
     name: row?.name || 'Winning Way College',
-    whatsapp: row?.whatsapp || '233205226074',
+    whatsapp: row?.whatsapp || '233244653758',
     phone: row?.phone || '233244653758',
     currency: row?.currency || 'GH₵',
   };

@@ -13,7 +13,7 @@ INSERT OR IGNORE INTO meta (key, value) VALUES ('next_student_seq', '1');
 CREATE TABLE IF NOT EXISTS school (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   name TEXT NOT NULL DEFAULT 'Winning Way College',
-  whatsapp TEXT NOT NULL DEFAULT '233205226074',
+  whatsapp TEXT NOT NULL DEFAULT '233244653758',
   phone TEXT NOT NULL DEFAULT '233244653758',
   currency TEXT NOT NULL DEFAULT 'GH₵'
 );
