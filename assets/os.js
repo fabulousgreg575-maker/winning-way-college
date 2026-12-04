@@ -226,6 +226,7 @@ var state = {
   profileId: null,
   profileYear: new Date().getFullYear(),
   tt: {entries: [], setup: true, file: null},
+  teach: {month: monthStr(), teachers: [], totals: null, counts: null, setup: true},
   expMonth: monthStr(),
   attDate: todayStr(),
   attMarks: {},      // studentId -> status
@@ -250,7 +251,7 @@ scrim.addEventListener('click', function(){
 
 var TITLES = {
   dashboard:'Dashboard', students:'Students', profile:'Student',
-  admissions:'Admissions', timetable:'Timetable', expenses:'Expenses', attendance:'Attendance'
+  admissions:'Admissions', timetable:'Timetable', teachers:'Teachers', expenses:'Expenses', attendance:'Attendance'
 };
 function showView(name){
   state.view = name;
@@ -267,6 +268,7 @@ function showView(name){
   if (name === 'students') loadStudents();
   if (name === 'admissions') loadAdmissions();
   if (name === 'timetable') loadTimetable();
+  if (name === 'teachers') loadTeachers();
   if (name === 'expenses') loadExpenses();
   if (name === 'attendance') loadAttendance();
 }
@@ -1992,6 +1994,317 @@ function openTimetableModal(entry){
       }}
     ]);
   setTimeout(function(){ var f = $('#ttSubject'); if (f) f.focus(); }, 50);
+}
+
+/* ---------- Teachers + salaries ---------- */
+/* Teachers and their monthly salaries. Starts EMPTY — the headmaster
+   adds real teachers. Same rules as student fees: partial payments
+   allowed, one status rule everywhere (Paid / Partial / Unpaid, or
+   "No salary" when no monthly salary is set), one-tap Mark as paid. */
+$('#teachMonth').value = state.teach.month;
+$('#teachMonth').addEventListener('change', function(){
+  state.teach.month = this.value || monthStr();
+  loadTeachers();
+});
+$('#addTeacherBtn').addEventListener('click', function(){ openTeacherModal(null); });
+
+/* Same pill as student fees, except "no fee" reads "No salary" here. */
+function teacherPill(status){
+  var s = (status || '').toLowerCase();
+  if (s === 'none') return '<span class="pill none">No salary</span>';
+  return pillFor(status);
+}
+
+function loadTeachers(){
+  var box = $('#teachContent'), errBox = $('#teachError');
+  errBox.innerHTML = '';
+  box.innerHTML = '<p class="loading">Loading teachers…</p>';
+  api('/teachers?month=' + encodeURIComponent(state.teach.month)).then(function(d){
+    state.teach.teachers = d.teachers || [];
+    state.teach.totals = d.totals || {totalDue:0, totalPaid:0, totalOwed:0};
+    state.teach.counts = d.counts || {paid:0, partial:0, unpaid:0, noSalary:0};
+    state.teach.setup = d.setup !== false;
+    renderTeachers();
+  }).catch(function(err){
+    if (err && err.message === 'unauthorised') return;
+    errBox.innerHTML = '<div class="page-error">Could not load teachers — check your connection and try again.</div>';
+    box.innerHTML = '';
+  });
+}
+
+function renderTeachers(){
+  var box = $('#teachContent'), errBox = $('#teachError');
+  var addBtn = $('#addTeacherBtn');
+  errBox.innerHTML = '';
+  if (!state.teach.setup){
+    if (addBtn) addBtn.disabled = true;
+    box.innerHTML = '<div class="card"><h2>Teachers aren\'t set up yet</h2>' +
+      '<p>The database update for teachers still needs to be run. Ask Muse to apply it, then come back here to add the teachers.</p></div>';
+    return;
+  }
+  if (addBtn) addBtn.disabled = false;
+  var t = state.teach.totals, c = state.teach.counts;
+  var teachers = state.teach.teachers;
+  var html = '';
+  html += '<div class="grid stats">' +
+    stat('Salaries due — ' + monthName(state.teach.month), money(t.totalDue), '', true) +
+    stat('Paid — ' + monthName(state.teach.month), money(t.totalPaid), '', true) +
+    stat('Still owed — ' + monthName(state.teach.month), money(t.totalOwed), '', true) +
+    '</div>';
+  var owedCount = (c.unpaid || 0) + (c.partial || 0);
+  html += '<p class="hint" style="margin:2px 0 14px">' +
+    (teachers.length
+      ? (owedCount
+        ? owedCount + ' teacher' + (owedCount === 1 ? '' : 's') + ' still owed for ' + monthName(state.teach.month) + ' — ' + (c.paid || 0) + ' paid in full.'
+        : 'Everybody is paid for ' + monthName(state.teach.month) + '.')
+      : 'No teachers added yet.') +
+    '</p>';
+  if (!teachers.length){
+    html += '<div class="card"><h2>No teachers added yet</h2>' +
+      '<p>Tap <strong>Add teacher</strong> to put the first one in. Add the name, the subjects they teach, and their monthly salary.</p></div>';
+    box.innerHTML = html;
+    return;
+  }
+  teachers.forEach(function(te){
+    html += '<div class="card"><div class="card-head"><h2>' + esc(te.name) + '</h2>' + teacherPill(te.status) + '</div>' +
+      '<div class="kv">' +
+      '<div><div class="k">Subjects</div><div class="v">' + esc((te.subjects || []).join(', ') || '—') + '</div></div>' +
+      '<div><div class="k">Phone</div><div class="v">' + esc(te.phone || '—') + '</div></div>' +
+      '<div><div class="k">Monthly salary</div><div class="v">' + money(te.monthlySalary) + '</div></div>' +
+      '<div><div class="k">Paid — ' + esc(monthName(state.teach.month)) + '</div><div class="v">' + money(te.paid) + '</div></div>' +
+      '<div><div class="k">Still owed</div><div class="v">' + money(te.owed) + '</div></div>' +
+      '</div>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">' +
+      (te.monthlySalary > 0 && te.status !== 'paid'
+        ? '<button class="btn mark-paid small" data-mark-teacher="' + esc(te.id) + '">\u2713 Mark as paid</button>' : '') +
+      '<button class="btn small" data-pay-teacher="' + esc(te.id) + '">Record payment</button>' +
+      '<button class="btn secondary small" data-hist-teacher="' + esc(te.id) + '">History</button>' +
+      '<button class="btn secondary small" data-edit-teacher="' + esc(te.id) + '">Edit</button>' +
+      '<button class="btn danger small" data-del-teacher="' + esc(te.id) + '">Delete</button>' +
+      '</div></div>';
+  });
+  box.innerHTML = html;
+  function findTeacher(id){
+    var found = null;
+    state.teach.teachers.forEach(function(te){ if (String(te.id) === String(id)) found = te; });
+    return found;
+  }
+  box.querySelectorAll('[data-mark-teacher]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var te = findTeacher(b.getAttribute('data-mark-teacher'));
+      if (!te) return;
+      b.disabled = true;
+      markTeacherPaid(te.id, state.teach.month, function(){ loadTeachers(); });
+    });
+  });
+  box.querySelectorAll('[data-pay-teacher]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var te = findTeacher(b.getAttribute('data-pay-teacher'));
+      if (te) openTeacherPaymentModal(te, state.teach.month);
+    });
+  });
+  box.querySelectorAll('[data-hist-teacher]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var te = findTeacher(b.getAttribute('data-hist-teacher'));
+      if (te) openTeacherHistoryModal(te);
+    });
+  });
+  box.querySelectorAll('[data-edit-teacher]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var te = findTeacher(b.getAttribute('data-edit-teacher'));
+      if (te) openTeacherModal(te);
+    });
+  });
+  box.querySelectorAll('[data-del-teacher]').forEach(function(b){
+    b.addEventListener('click', function(){
+      var te = findTeacher(b.getAttribute('data-del-teacher'));
+      if (!te) return;
+      confirmModal('Delete teacher?', 'This will delete ' + te.name + ' and all their salary payments. This cannot be undone.', 'Delete', function(){
+        api('/teachers/' + encodeURIComponent(te.id), {method:'DELETE'}).then(function(){
+          toast('Teacher deleted.'); loadTeachers();
+        }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+      });
+    });
+  });
+}
+
+/* One tap, no typing: mark a whole month's salary paid. The server works
+   out the amount from the teacher's monthly salary, so it can never
+   double-pay. */
+function markTeacherPaid(teacherId, month, onDone){
+  api('/teacher-payments/mark-paid', {method:'POST', body:{teacherId: teacherId, month: month}}).then(function(d){
+    if (d.alreadyPaid){
+      toast('Already paid for ' + monthName(month) + ' — nothing was paid twice.');
+    } else {
+      toast('Marked as paid — ' + money(d.paid) + ' for ' + monthName(month) +
+        ' (' + ((d.payment && d.payment.method) || 'Cash') + ').');
+    }
+    if (typeof onDone === 'function') onDone(d);
+  }).catch(function(err){
+    toast(err.message || 'Could not mark as paid.', true);
+  });
+}
+
+function openTeacherModal(teacher){
+  var isEdit = !!teacher;
+  openModal(isEdit ? 'Edit teacher' : 'Add teacher',
+    isEdit ? 'Change this teacher\'s details.' : 'Add a teacher. No salary is paid until you record it.',
+    '<div class="field"><label for="tcName">Full name <span class="req">*</span></label>' +
+      '<input type="text" id="tcName" placeholder="e.g. Kwame Mensah" value="' + (teacher ? esc(teacher.name) : '') + '"></div>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="tcPhone">Phone</label><input type="tel" id="tcPhone" placeholder="e.g. 024 000 0000" value="' + (teacher ? esc(teacher.phone || '') : '') + '"></div>' +
+      '<div class="field"><label for="tcSalary">Monthly salary (GH\u20B5)</label><input type="number" id="tcSalary" min="0" step="0.01" value="' + (teacher ? teacher.monthlySalary : 0) + '"><p class="help">May be 0 if no salary is set yet.</p></div>' +
+    '</div>' +
+    '<div class="field"><label for="tcSubjects">Subjects they teach</label><input type="text" id="tcSubjects" placeholder="e.g. Mathematics, Physics" value="' + (teacher ? esc((teacher.subjects || []).join(', ')) : '') + '"><p class="help">Separate subjects with commas.</p></div>',
+    [
+      {label:'Cancel', kind:'secondary', onClick:closeModal},
+      {label: isEdit ? 'Save changes' : 'Add teacher', onClick:function(){
+        var name = $('#tcName').value.trim();
+        if (!name){ modalError('Please type the teacher\'s name.'); $('#tcName').focus(); return; }
+        var salary = Number($('#tcSalary').value);
+        if (!Number.isFinite(salary) || salary < 0){ modalError('Enter a salary of 0 or more.'); $('#tcSalary').focus(); return; }
+        var subjects = $('#tcSubjects').value.split(',').map(function(s){ return s.trim(); }).filter(function(s){ return s; });
+        var body = {name: name, phone: $('#tcPhone').value.trim(), monthlySalary: salary, subjects: subjects};
+        var req = isEdit
+          ? api('/teachers/' + encodeURIComponent(teacher.id), {method:'PATCH', body: body})
+          : api('/teachers', {method:'POST', body: body});
+        req.then(function(){
+          closeModal();
+          toast(isEdit ? 'Teacher updated.' : 'Teacher added.');
+          if (state.view === 'teachers') loadTeachers();
+        }).catch(function(err){ modalError(err.message || 'Could not save the teacher.'); });
+      }}
+    ]);
+  setTimeout(function(){ var f = $('#tcName'); if (f) f.focus(); }, 50);
+}
+
+function openTeacherPaymentModal(teacher, month){
+  month = month || state.teach.month;
+  /* Prefill: what is still owed for the chosen month, so a full payment is
+     one tap on Save. tpRemaining is what the Save button and the live hint
+     read. Changing the month re-reads the teacher's paid-so-far for it. */
+  var tpRemaining = null;
+  function setOwedHint(found, mon){
+    var owedEl = $('#tpOwed'), amtEl = $('#tpAmount');
+    if (!owedEl || !amtEl) return;
+    var rem = Math.max(0, Math.round(((Number(found.monthlySalary) || 0) - (Number(found.paid) || 0)) * 100) / 100);
+    if (rem <= 0.01) rem = 0;
+    tpRemaining = rem;
+    if (found.monthlySalary <= 0){
+      owedEl.textContent = 'No monthly salary set for this teacher — set it in Edit, or type any amount.';
+      owedEl.classList.remove('ok');
+      return;
+    }
+    if (rem === 0){
+      owedEl.textContent = 'Already paid in full for ' + monthName(mon) + ' \u2713 — nothing is owed.';
+      owedEl.classList.add('ok');
+      amtEl.value = '';
+      amtEl.placeholder = '0.00';
+    } else {
+      owedEl.textContent = 'Still owed for ' + monthName(mon) + ': ' + money(rem) +
+        (found.paid > 0 ? ' (already paid ' + money(found.paid) + ')' : '') + ' — the amount is filled in for you.';
+      owedEl.classList.remove('ok');
+      amtEl.value = rem.toFixed(2);
+    }
+  }
+  function updateOwedHint(){
+    var owedEl = $('#tpOwed'), amtEl = $('#tpAmount');
+    if (!owedEl || !amtEl || tpRemaining === null) return;
+    var typed = Number(amtEl.value);
+    if (!typed || typed <= 0) return;
+    if (typed + 0.01 >= tpRemaining){
+      owedEl.textContent = 'That covers the full salary — this will show as Paid \u2713.';
+      owedEl.classList.add('ok');
+    } else {
+      owedEl.textContent = 'Still owed after this payment: ' + money(Math.round((tpRemaining - typed) * 100) / 100) + '.';
+      owedEl.classList.remove('ok');
+    }
+  }
+  var bodyHtml =
+    '<div class="field"><label>Teacher</label><p style="font-size:15px;font-weight:600">' + esc(teacher.name) + '</p></div>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="tpMonth">Month</label><input type="month" id="tpMonth" value="' + esc(month) + '"></div>' +
+      '<div class="field"><label for="tpAmount">Amount (GH\u20B5) <span class="req">*</span></label><input type="number" id="tpAmount" min="0" step="0.01" placeholder="0.00"></div>' +
+    '</div>' +
+    '<p class="help pm-owed" id="tpOwed"></p>' +
+    '<div class="form-row">' +
+      '<div class="field"><label for="tpMethod">Method</label><select id="tpMethod">' +
+        '<option>Cash</option><option>MoMo</option><option>Bank transfer</option></select></div>' +
+      '<div class="field"><label for="tpDate">Date paid</label><input type="date" id="tpDate" value="' + todayStr() + '"></div>' +
+    '</div>' +
+    '<div class="field"><label for="tpNote">Note (optional)</label><input type="text" id="tpNote" placeholder="e.g. Part payment"></div>';
+  openModal('Record salary payment', 'Add a salary payment for ' + teacher.name + '.', bodyHtml, [
+    {label:'Cancel', kind:'secondary', onClick:closeModal},
+    {label:'Save payment', onClick:function(){
+      var amount = Number($('#tpAmount').value);
+      if (!amount || amount <= 0){
+        if (tpRemaining === 0){ modalError('Already paid in full for this month — nothing is owed.'); }
+        else { modalError('Please type an amount more than 0.'); $('#tpAmount').focus(); }
+        return;
+      }
+      api('/teacher-payments', {method:'POST', body:{
+        teacherId: teacher.id,
+        month: $('#tpMonth').value || month,
+        amount: amount,
+        method: $('#tpMethod').value,
+        datePaid: $('#tpDate').value || todayStr(),
+        note: $('#tpNote').value.trim()
+      }}).then(function(){
+        closeModal(); toast('Salary payment saved.');
+        if (state.view === 'teachers') loadTeachers();
+      }).catch(function(err){ modalError(err.message || 'Could not save the payment.'); });
+    }}
+  ]);
+  setOwedHint(teacher, month);
+  // Last-used method, so the teacher rarely has to change it.
+  api('/teacher-payments?teacher_id=' + encodeURIComponent(teacher.id)).then(function(d){
+    var m = $('#tpMethod');
+    if (m && d.payments && d.payments[0] && d.payments[0].method) m.value = d.payments[0].method;
+  }).catch(function(){});
+  var tpMon = $('#tpMonth'), tpAmt = $('#tpAmount');
+  if (tpMon) tpMon.addEventListener('change', function(){
+    var mon = tpMon.value || month;
+    api('/teachers?month=' + encodeURIComponent(mon)).then(function(d){
+      var found = null;
+      (d.teachers || []).forEach(function(t){ if (String(t.id) === String(teacher.id)) found = t; });
+      if (found) setOwedHint(found, mon);
+    }).catch(function(){});
+  });
+  if (tpAmt) tpAmt.addEventListener('input', updateOwedHint);
+  setTimeout(function(){ var f = $('#tpAmount'); if (f) f.focus(); }, 50);
+}
+
+function openTeacherHistoryModal(teacher){
+  openModal('Salary history — ' + teacher.name, 'Every salary payment recorded for this teacher.', '<p class="loading">Loading…</p>', [
+    {label:'Close', kind:'secondary', onClick:closeModal}
+  ]);
+  api('/teacher-payments?teacher_id=' + encodeURIComponent(teacher.id)).then(function(d){
+    var rows = d.payments || [];
+    var html = '';
+    if (!rows.length){
+      html = '<p class="empty">No salary payments yet for ' + esc(teacher.name) + '.</p>';
+    } else {
+      html = '<ul class="list">' + rows.map(function(p){
+        return '<li><span class="dot pay"></span><span class="grow"><strong>' + money(p.amount) + '</strong> &middot; ' + esc(monthName(p.month)) +
+          '<br><span class="meta">' + esc(p.method || '') + ' &middot; ' + esc(prettyDate(p.datePaid)) + (p.note ? ' &middot; ' + esc(p.note) : '') + '</span></span>' +
+          '<button class="link-btn" data-del-tpay="' + esc(p.id) + '" style="color:var(--red)">Delete</button></li>';
+      }).join('') + '</ul>';
+    }
+    $('#modalBody').innerHTML = html;
+    $$('#modalBody [data-del-tpay]').forEach(function(b){
+      b.addEventListener('click', function(){
+        confirmModal('Delete payment?', 'This salary payment record will be removed.', 'Delete', function(){
+          api('/teacher-payments/' + encodeURIComponent(b.getAttribute('data-del-tpay')), {method:'DELETE'}).then(function(){
+            toast('Payment deleted.');
+            closeModal();
+            if (state.view === 'teachers') loadTeachers();
+          }).catch(function(err){ toast(err.message || 'Could not delete.', true); });
+        });
+      });
+    });
+  }).catch(function(){
+    $('#modalBody').innerHTML = '<p class="page-error">Could not load the history — check your connection and try again.</p>';
+  });
 }
 
 /* ---------- Expenses ---------- */

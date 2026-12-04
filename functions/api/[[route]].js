@@ -1096,6 +1096,305 @@ async function handleReceipt(env, id) {
   });
 }
 
+// ---------- teachers + salary payments ----------
+// Teachers and their monthly salaries. Same shape as student fees:
+// one monthly salary per teacher, partial payments allowed, and the
+// same status rule (paymentStatusFor) — Paid / Partial / Unpaid, or
+// "No salary" when no monthly salary is set.
+function teacherRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    phone: row.phone || '',
+    subjects: parseSubjects(row.subjects),
+    monthlySalary: Number(row.monthly_salary) || 0,
+    createdAt: row.created_at,
+  };
+}
+
+// The teachers tables come from migration 0004. Until that migration is
+// run, the tables may not exist — reads degrade to "not set up yet"
+// (like the timetable) instead of crashing, and writes say so plainly.
+let teachersTablesCache = { checkedAt: 0, exists: false };
+async function hasTeachersTables(env) {
+  const now = Date.now();
+  if (now - teachersTablesCache.checkedAt < 30000) return teachersTablesCache.exists;
+  let exists = false;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'teachers'",
+    ).first();
+    exists = !!row;
+  } catch {
+    exists = false;
+  }
+  teachersTablesCache = { checkedAt: now, exists };
+  return exists;
+}
+function teachersNotSetup() {
+  return err(500, 'Teachers are not set up yet — the database update still needs to be run.');
+}
+function teacherTotalsZero() {
+  return { totalDue: 0, totalPaid: 0, totalOwed: 0 };
+}
+function teacherCountsZero() {
+  return { paid: 0, partial: 0, unpaid: 0, noSalary: 0 };
+}
+
+async function handleListTeachers(request, env) {
+  if (!(await hasTeachersTables(env))) {
+    return json({ setup: false, teachers: [], totals: teacherTotalsZero(), counts: teacherCountsZero() });
+  }
+  const url = new URL(request.url);
+  const month = isMonth(url.searchParams.get('month')) ? url.searchParams.get('month') : monthNow();
+  const rows = await env.DB.prepare('SELECT * FROM teachers ORDER BY name COLLATE NOCASE').all();
+  const paidRows = await env.DB.prepare(
+    'SELECT teacher_id, COALESCE(SUM(amount), 0) AS paid FROM teacher_payments WHERE month = ? GROUP BY teacher_id',
+  )
+    .bind(month)
+    .all();
+  const paidMap = new Map((paidRows.results || []).map((r) => [r.teacher_id, Number(r.paid) || 0]));
+  const teachers = [];
+  let totalDue = 0;
+  let totalPaid = 0;
+  let totalOwed = 0;
+  const counts = teacherCountsZero();
+  for (const r of rows.results || []) {
+    const t = teacherRow(r);
+    const paid = round2(paidMap.get(t.id) || 0);
+    const owed = remainingDue(t.monthlySalary, paid);
+    const status = paymentStatusFor(t.monthlySalary, paid);
+    totalDue += t.monthlySalary;
+    totalPaid += paid;
+    totalOwed += owed;
+    if (status === 'paid') counts.paid++;
+    else if (status === 'partial') counts.partial++;
+    else if (status === 'none') counts.noSalary++;
+    else counts.unpaid++;
+    teachers.push({ ...t, month, paid, owed, status });
+  }
+  return json({
+    setup: true,
+    month,
+    teachers,
+    totals: { totalDue: round2(totalDue), totalPaid: round2(totalPaid), totalOwed: round2(totalOwed) },
+    counts,
+  });
+}
+
+async function handleCreateTeacher(request, env) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const name = String(body.name || '').trim();
+  const phone = String(body.phone || '').trim();
+  const salary = Number(body.monthlySalary);
+  const subjects = Array.isArray(body.subjects)
+    ? body.subjects.filter((x) => typeof x === 'string')
+    : [];
+  if (!name) return err(400, 'Enter the teacher name.');
+  if (!Number.isFinite(salary) || salary < 0) return err(400, 'Enter a valid monthly salary.');
+  const res = await env.DB.prepare(
+    'INSERT INTO teachers (name, phone, subjects, monthly_salary) VALUES (?, ?, ?, ?)',
+  )
+    .bind(name, phone, JSON.stringify(subjects), salary)
+    .run();
+  const row = await env.DB.prepare('SELECT * FROM teachers WHERE id = ?')
+    .bind(res.meta.last_row_id)
+    .first();
+  return json({ teacher: teacherRow(row) }, 201);
+}
+
+async function handleUpdateTeacher(request, env, id) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const row = await env.DB.prepare('SELECT * FROM teachers WHERE id = ?').bind(Number(id)).first();
+  if (!row) return err(404, 'Teacher not found.');
+  const t = teacherRow(row);
+  const name = body.name !== undefined ? String(body.name || '').trim() : t.name;
+  const phone = body.phone !== undefined ? String(body.phone || '').trim() : t.phone;
+  const salary = body.monthlySalary !== undefined ? Number(body.monthlySalary) : t.monthlySalary;
+  const subjects = Array.isArray(body.subjects)
+    ? body.subjects.filter((x) => typeof x === 'string')
+    : t.subjects;
+  if (!name) return err(400, 'Enter the teacher name.');
+  if (!Number.isFinite(salary) || salary < 0) return err(400, 'Enter a valid monthly salary.');
+  await env.DB.prepare(
+    'UPDATE teachers SET name = ?, phone = ?, subjects = ?, monthly_salary = ? WHERE id = ?',
+  )
+    .bind(name, phone, JSON.stringify(subjects), salary, Number(id))
+    .run();
+  const updated = await env.DB.prepare('SELECT * FROM teachers WHERE id = ?').bind(Number(id)).first();
+  return json({ teacher: teacherRow(updated) });
+}
+
+async function handleDeleteTeacher(env, id) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const row = await env.DB.prepare('SELECT id FROM teachers WHERE id = ?').bind(Number(id)).first();
+  if (!row) return err(404, 'Teacher not found.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM teacher_payments WHERE teacher_id = ?').bind(Number(id)),
+    env.DB.prepare('DELETE FROM teachers WHERE id = ?').bind(Number(id)),
+  ]);
+  return json({ ok: true });
+}
+
+async function handleListTeacherPayments(request, env) {
+  if (!(await hasTeachersTables(env))) return json({ payments: [], total: 0 });
+  const url = new URL(request.url);
+  const teacherId = url.searchParams.get('teacher_id') || '';
+  const month = url.searchParams.get('month') || '';
+  let sql =
+    'SELECT p.*, t.name AS teacher_name FROM teacher_payments p LEFT JOIN teachers t ON t.id = p.teacher_id';
+  const conds = [];
+  const binds = [];
+  if (teacherId) {
+    conds.push('p.teacher_id = ?');
+    binds.push(Number(teacherId));
+  }
+  if (isMonth(month)) {
+    conds.push('p.month = ?');
+    binds.push(month);
+  }
+  if (conds.length) sql += ' WHERE ' + conds.join(' AND ');
+  sql += ' ORDER BY p.date_paid DESC, p.id DESC LIMIT 200';
+  const rows = await env.DB.prepare(sql).bind(...binds).all();
+  const list = (rows.results || []).map((p) => ({
+    id: p.id,
+    teacherId: p.teacher_id,
+    teacherName: p.teacher_name || '',
+    month: p.month,
+    amount: Number(p.amount),
+    method: p.method,
+    datePaid: p.date_paid,
+    note: p.note || '',
+  }));
+  return json({ payments: list, total: round2(list.reduce((s, p) => s + p.amount, 0)) });
+}
+
+async function handleRecordTeacherPayment(request, env) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const teacherId = Number(body.teacherId);
+  const month = String(body.month || '').trim();
+  const amount = Number(body.amount);
+  const method = String(body.method || 'Cash').trim();
+  const datePaid = String(body.datePaid || '').trim();
+  const note = String(body.note || '').trim();
+  if (!Number.isFinite(teacherId) || teacherId <= 0) return err(400, 'Choose a teacher.');
+  if (!isMonth(month)) return err(400, 'Choose a valid month.');
+  if (!Number.isFinite(amount) || amount <= 0) return err(400, 'Enter an amount above 0.');
+  if (!PAYMENT_METHODS.includes(method)) return err(400, 'Choose a payment method.');
+  if (!isDate(datePaid)) return err(400, 'Enter a valid payment date.');
+  const teacher = await env.DB.prepare('SELECT id FROM teachers WHERE id = ?').bind(teacherId).first();
+  if (!teacher) return err(404, 'Teacher not found.');
+  const res = await env.DB.prepare(
+    'INSERT INTO teacher_payments (teacher_id, month, amount, method, date_paid, note) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(teacherId, month, amount, method, datePaid, note)
+    .run();
+  const payment = await env.DB.prepare('SELECT * FROM teacher_payments WHERE id = ?')
+    .bind(res.meta.last_row_id)
+    .first();
+  return json(
+    {
+      payment: {
+        id: payment.id,
+        teacherId: payment.teacher_id,
+        month: payment.month,
+        amount: Number(payment.amount),
+        method: payment.method,
+        datePaid: payment.date_paid,
+        note: payment.note || '',
+      },
+    },
+    201,
+  );
+}
+// One tap, no typing: record a whole month's salary as paid for a
+// teacher. The server works out the remaining balance itself, so it
+// can never double-pay: if the month is already fully paid it just
+// says so and records nothing.
+async function handleMarkTeacherPaid(request, env) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const body = await readJson(request);
+  if (!body) return err(400, 'Could not read the details.');
+  const teacherId = Number(body.teacherId);
+  const month = String(body.month || '').trim();
+  const method = String(body.method || '').trim();
+  if (!Number.isFinite(teacherId) || teacherId <= 0) return err(400, 'Choose a teacher.');
+  if (!isMonth(month)) return err(400, 'Choose a valid month.');
+  const teacher = await env.DB.prepare(
+    'SELECT id, name, monthly_salary FROM teachers WHERE id = ?',
+  )
+    .bind(teacherId)
+    .first();
+  if (!teacher) return err(404, 'Teacher not found.');
+  const salary = Number(teacher.monthly_salary) || 0;
+  if (salary <= 0) return err(400, 'Set the monthly salary for this teacher first.');
+  const paidRow = await env.DB.prepare(
+    'SELECT COALESCE(SUM(amount), 0) AS paid FROM teacher_payments WHERE teacher_id = ? AND month = ?',
+  )
+    .bind(teacherId, month)
+    .first();
+  const paid = Number(paidRow?.paid) || 0;
+  const remaining = remainingDue(salary, paid);
+  if (remaining === 0) {
+    return json({ alreadyPaid: true, status: 'paid', salary: round2(salary), paid: round2(paid), remaining: 0, month });
+  }
+  // Method: the one the teacher picked, else the teacher's last-used
+  // method, else Cash — so the tap stays one tap.
+  let useMethod = PAYMENT_METHODS.includes(method) ? method : '';
+  if (!useMethod) {
+    const last = await env.DB.prepare(
+      'SELECT method FROM teacher_payments WHERE teacher_id = ? ORDER BY date_paid DESC, id DESC LIMIT 1',
+    )
+      .bind(teacherId)
+      .first();
+    useMethod = last && PAYMENT_METHODS.includes(last.method) ? last.method : 'Cash';
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const res = await env.DB.prepare(
+    'INSERT INTO teacher_payments (teacher_id, month, amount, method, date_paid, note) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(teacherId, month, remaining, useMethod, today, 'Full payment')
+    .run();
+  const payment = await env.DB.prepare('SELECT * FROM teacher_payments WHERE id = ?')
+    .bind(res.meta.last_row_id)
+    .first();
+  return json(
+    {
+      alreadyPaid: false,
+      status: 'paid',
+      salary: round2(salary),
+      paid: round2(paid + remaining),
+      remaining: 0,
+      month,
+      payment: {
+        id: payment.id,
+        teacherId: payment.teacher_id,
+        month: payment.month,
+        amount: Number(payment.amount),
+        method: payment.method,
+        datePaid: payment.date_paid,
+        note: payment.note || '',
+      },
+    },
+    201,
+  );
+}
+
+async function handleDeleteTeacherPayment(env, id) {
+  if (!(await hasTeachersTables(env))) return teachersNotSetup();
+  const row = await env.DB.prepare('SELECT id FROM teacher_payments WHERE id = ?').bind(Number(id)).first();
+  if (!row) return err(404, 'Payment not found.');
+  await env.DB.prepare('DELETE FROM teacher_payments WHERE id = ?').bind(Number(id)).run();
+  return json({ ok: true });
+}
+
 // ---------- expenses ----------
 async function handleListExpenses(request, env) {
   const month = new URL(request.url).searchParams.get('month') || '';
@@ -1400,6 +1699,32 @@ export async function onRequest(context) {
     }
     if (segments[0] === 'receipt' && segments[1] && method === 'GET') {
       return handleReceipt(env, segments[1]);
+    }
+
+    // Teachers + salary payments
+    if (segments[0] === 'teachers' && segments.length === 1 && method === 'GET') {
+      return handleListTeachers(request, env);
+    }
+    if (segments[0] === 'teachers' && segments.length === 1 && method === 'POST') {
+      return handleCreateTeacher(request, env);
+    }
+    if (segments[0] === 'teachers' && segments[1] && method === 'PATCH') {
+      return handleUpdateTeacher(request, env, segments[1]);
+    }
+    if (segments[0] === 'teachers' && segments[1] && method === 'DELETE') {
+      return handleDeleteTeacher(env, segments[1]);
+    }
+    if (segments[0] === 'teacher-payments' && segments.length === 1 && method === 'GET') {
+      return handleListTeacherPayments(request, env);
+    }
+    if (segments[0] === 'teacher-payments' && segments.length === 1 && method === 'POST') {
+      return handleRecordTeacherPayment(request, env);
+    }
+    if (segments[0] === 'teacher-payments' && segments[1] === 'mark-paid' && method === 'POST') {
+      return handleMarkTeacherPaid(request, env);
+    }
+    if (segments[0] === 'teacher-payments' && segments[1] && method === 'DELETE') {
+      return handleDeleteTeacherPayment(env, segments[1]);
     }
 
     // Expenses

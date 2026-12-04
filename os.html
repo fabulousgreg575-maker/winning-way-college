@@ -30,6 +30,7 @@
       <button class="nav-link" data-view="students"><span class="ico">&#9786;</span> Students</button>
       <button class="nav-link" data-view="admissions"><span class="ico">&#9993;</span> Admissions</button>
       <button class="nav-link" data-view="timetable"><span class="ico">&#128197;</span> Timetable</button>
+      <button class="nav-link" data-view="teachers"><span class="ico">&#127891;</span> Teachers</button>
       <div class="nav-label">Tools</div>
       <button class="nav-link" data-view="expenses"><span class="ico">&#8358;</span> Expenses</button>
       <button class="nav-link" data-view="attendance"><span class="ico">&#10003;</span> Attendance</button>
@@ -156,6 +157,23 @@
         </div>
         <div id="ttError"></div>
         <div id="ttContent"><p class="loading">Loading…</p></div>
+      </section>
+
+      <!-- ============ TEACHERS ============ -->
+      <section class="view" id="view-teachers">
+        <div class="view-head">
+          <div>
+            <h2>Teachers</h2>
+            <p>Teachers and their monthly salaries.</p>
+          </div>
+          <div class="view-actions">
+            <label for="teachMonth" style="font-size:13px;font-weight:600;align-self:center">Month</label>
+            <input type="month" id="teachMonth" class="date-input">
+            <button class="btn" id="addTeacherBtn">+ Add teacher</button>
+          </div>
+        </div>
+        <div id="teachError"></div>
+        <div id="teachContent"><p class="loading">Loading…</p></div>
       </section>
 
       <!-- ============ EXPENSES ============ -->
